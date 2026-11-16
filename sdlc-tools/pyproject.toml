@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zime"
+version = "0.1.0"
+description = "Zime SDLC pipeline: guarded task state, SARIF-backed review and an experiences store."
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = ["pyyaml", "mcp>=2.0"]
+
+[project.scripts]
+zime = "zime.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/zime"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
