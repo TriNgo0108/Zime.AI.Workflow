@@ -1,0 +1,45 @@
+{
+    "version": "1.1.414",
+    "time": "1794838463879",
+    "generalDiagnostics": [
+        {
+            "file": "c:\\work\\proj\\src\\a.py",
+            "severity": "error",
+            "message": "Type \"Literal['text']\" is not assignable to declared type \"int\"\n\u00a0\u00a0\"Literal['text']\" is not assignable to \"int\"",
+            "range": {
+                "start": {
+                    "line": 8,
+                    "character": 9
+                },
+                "end": {
+                    "line": 8,
+                    "character": 15
+                }
+            },
+            "rule": "reportAssignmentType"
+        },
+        {
+            "file": "c:\\work\\proj\\src\\a.py",
+            "severity": "error",
+            "message": "Argument of type \"Literal['a']\" cannot be assigned to parameter \"a\" of type \"int\" in function \"add\"\n\u00a0\u00a0\"Literal['a']\" is not assignable to \"int\"",
+            "range": {
+                "start": {
+                    "line": 9,
+                    "character": 13
+                },
+                "end": {
+                    "line": 9,
+                    "character": 16
+                }
+            },
+            "rule": "reportArgumentType"
+        }
+    ],
+    "summary": {
+        "filesAnalyzed": 2,
+        "errorCount": 2,
+        "warningCount": 0,
+        "informationCount": 0,
+        "timeInSec": 0.304
+    }
+}
