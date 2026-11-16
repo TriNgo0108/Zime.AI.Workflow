@@ -140,8 +140,19 @@ def run_check(
     return ("findings" if findings else "ok"), findings
 
 
-def parse_junit(check: str, outfile: Path, root: Path, repo_root: Path, zero_based_lines: bool) -> list[Finding]:
-    """Failed and errored test cases from a JUnit XML file."""
+def parse_junit(
+    check: str,
+    outfile: Path,
+    root: Path,
+    repo_root: Path,
+    zero_based_lines: bool,
+    classname_is_file: bool = False,
+) -> list[Finding]:
+    """Failed and errored test cases from a JUnit XML file.
+
+    `classname_is_file` is for reporters (vitest) that put the test file in
+    `classname` and the line only in the failure text as `<file>:<line>:<col>`.
+    """
     try:
         tree = ET.parse(outfile)
     except (ET.ParseError, OSError) as exc:
@@ -161,6 +172,11 @@ def parse_junit(check: str, outfile: Path, root: Path, repo_root: Path, zero_bas
         raw_line = case.get("line")
         if raw_line is not None and raw_line.isdigit():
             line = int(raw_line) + (1 if zero_based_lines else 0)
+        if not file and classname_is_file:
+            file = case.get("classname") or ""
+            located = re.search(re.escape(file) + r":(\d+):\d+", problem.text or "") if file else None
+            if located:
+                line = int(located.group(1))
         detail = (problem.get("message") or problem.text or "").strip().splitlines()
         first = detail[0].strip() if detail else "failed"
         name = case.get("name") or "test"

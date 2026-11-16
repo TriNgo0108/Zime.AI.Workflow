@@ -241,7 +241,7 @@ def approve_plan(root: Path, task_id: str, base_commit: str, steps: list[PlanSte
 
 # --- steps ------------------------------------------------------------------
 
-def _find_step(state: dict, step_id: int) -> dict:
+def find_step(state: dict, step_id: int) -> dict:
     for step in state["steps"]:
         if step["id"] == step_id:
             return step
@@ -253,7 +253,7 @@ def review_name(state: dict, target: str) -> str:
     if target == "final":
         return f"final-round-{max(state['final_review']['review_count'] - 1, 0)}"
     try:
-        step = _find_step(state, int(target))
+        step = find_step(state, int(target))
     except ValueError:
         raise ZimeError(f"review target must be a step number or 'final', got '{target}'") from None
     return f"step-{step['id']}-attempt-{max(step['review_count'] - 1, 0)}"
@@ -274,7 +274,7 @@ def _require_committed(root: Path) -> None:
 def step_start(root: Path, task_id: str, step_id: int) -> dict:
     state = load_state(root, task_id)
     _require_stage(state, "implement", f"start step {step_id}")
-    step = _find_step(state, step_id)
+    step = find_step(state, step_id)
     if step["status"] != "pending":
         raise ZimeError(f"step {step_id} is {step['status']}, not pending")
     for earlier in state["steps"]:
@@ -293,7 +293,7 @@ def step_start(root: Path, task_id: str, step_id: int) -> dict:
 def step_submit(root: Path, task_id: str, step_id: int) -> dict:
     state = load_state(root, task_id)
     _require_stage(state, "implement", f"submit step {step_id}")
-    step = _find_step(state, step_id)
+    step = find_step(state, step_id)
     if step["status"] not in ("in-progress", "fixing"):
         raise ZimeError(f"step {step_id} is {step['status']}; only an in-progress or fixing step can be submitted")
     _require_committed(root)
@@ -344,7 +344,7 @@ def step_verdict(root: Path, task_id: str, step_id: int, verdict: str, cfg: Conf
     _require_verdict(verdict)
     state = load_state(root, task_id)
     _require_stage(state, "implement", f"record a verdict for step {step_id}")
-    step = _find_step(state, step_id)
+    step = find_step(state, step_id)
     if step["status"] != "review":
         raise ZimeError(f"step {step_id} is {step['status']}, not in review")
     name = review_name(state, str(step_id))

@@ -1,0 +1,111 @@
+[
+  {
+    "filePath": "C:\\work\\proj\\eslint.config.js",
+    "messages": [],
+    "suppressedMessages": [],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "C:\\work\\proj\\src\\b.js",
+    "messages": [
+      {
+        "ruleId": "no-var",
+        "severity": 1,
+        "message": "Unexpected var, use let or const instead.",
+        "line": 1,
+        "column": 1,
+        "messageId": "unexpectedVar",
+        "endLine": 1,
+        "endColumn": 16,
+        "fix": {
+          "range": [
+            0,
+            15
+          ],
+          "text": "let unused = 1;"
+        }
+      },
+      {
+        "ruleId": "no-unused-vars",
+        "severity": 2,
+        "message": "'unused' is assigned a value but never used.",
+        "line": 1,
+        "column": 5,
+        "messageId": "unusedVar",
+        "endLine": 1,
+        "endColumn": 11,
+        "suggestions": [
+          {
+            "messageId": "removeVar",
+            "data": {
+              "varName": "unused"
+            },
+            "fix": {
+              "range": [
+                0,
+                15
+              ],
+              "text": ""
+            },
+            "desc": "Remove unused variable 'unused'."
+          }
+        ]
+      },
+      {
+        "ruleId": "no-var",
+        "severity": 1,
+        "message": "Unexpected var, use let or const instead.",
+        "line": 2,
+        "column": 1,
+        "messageId": "unexpectedVar",
+        "endLine": 2,
+        "endColumn": 15,
+        "fix": {
+          "range": [
+            16,
+            30
+          ],
+          "text": "let other = 2;"
+        }
+      },
+      {
+        "ruleId": "no-unused-vars",
+        "severity": 2,
+        "message": "'other' is assigned a value but never used.",
+        "line": 2,
+        "column": 5,
+        "messageId": "unusedVar",
+        "endLine": 2,
+        "endColumn": 10,
+        "suggestions": [
+          {
+            "messageId": "removeVar",
+            "data": {
+              "varName": "other"
+            },
+            "fix": {
+              "range": [
+                16,
+                30
+              ],
+              "text": ""
+            },
+            "desc": "Remove unused variable 'other'."
+          }
+        ]
+      }
+    ],
+    "suppressedMessages": [],
+    "errorCount": 2,
+    "fatalErrorCount": 0,
+    "warningCount": 2,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 2,
+    "usedDeprecatedRules": []
+  }
+]

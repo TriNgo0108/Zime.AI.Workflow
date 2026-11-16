@@ -6,9 +6,11 @@ import posixpath
 
 from .base import Adapter
 from .python import PythonAdapter
+from .typescript import TypeScriptAdapter
 
 REGISTRY: dict[str, Adapter] = {
     "python": PythonAdapter(),
+    "typescript": TypeScriptAdapter(),
 }
 
 
