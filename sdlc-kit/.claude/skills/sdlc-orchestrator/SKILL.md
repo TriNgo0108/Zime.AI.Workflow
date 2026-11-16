@@ -162,7 +162,7 @@ that does, the ticket or the plan is not ready.
 | `researcher` | task id; the ticket's Problem and Target; matched experience lessons | which tools to use, which files to search, the output layout |
 | `planner` | task id; paths of `ticket.md` and `research.md`; matched experience lessons | a preferred design, unless the ticket records it as a constraint |
 | `implementer` | the ticket; the current step only (what to change, scope, done-when); the previous step's `## Handoff`; matched experience lessons. On a fix attempt also: the reviewer's verdict text and the `rows` from the review summary | other steps, how to verify, restated agent rules |
-| `reviewer` | task id; target (step number or `final`); the ticket; the plan step; the implementer's `## Ran`, `## Unverified`, `## Deviations` and `## Handoff` | the implementer's reasoning or transcript, which checks to run, the verdict format |
+| `reviewer` | task id; target (step number or `final`); the ticket; the plan step; the implementer's `## Changes`, `## Ran`, `## Unverified`, `## Deviations` and `## Handoff`, unchanged | the implementer's reasoning or transcript, which checks to run, the verdict format |
 
 Where a dispatch carries experience lessons and the search found none, write
 the line `no experience match` instead, so a skipped search is visible.

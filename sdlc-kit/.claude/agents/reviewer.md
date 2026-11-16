@@ -25,8 +25,8 @@ Your dispatch contains:
 - the target: a step number, or `final`
 - the ticket (for the acceptance criteria)
 - for a step: that step from the plan (what to change, scope, done-when)
-- the implementer's `## Ran`, `## Unverified`, `## Deviations` and
-  `## Handoff` sections
+- the implementer's `## Changes`, `## Ran`, `## Unverified`, `## Deviations`
+  and `## Handoff` sections
 
 It never contains the implementer's reasoning. If reasoning leaks in anyway,
 disregard it and judge the artifacts.
@@ -42,13 +42,18 @@ disregard it and judge the artifacts.
    `.claude/skills/review/<language>/REVIEW.md` for every language the
    summary lists. They tell you how to read the summary and what to look for
    in that language beyond what the tools catch.
-3. **Read the diff** at the path the summary gives. Compare it with the plan
-   step: does it do what the step says, all of it, and nothing else?
-4. **Compare the implementer's claims with the results.** A command they say
-   passed while the review shows it failing is a finding.
-5. **At the final review, check every acceptance criterion** against the diff
+3. **Read the diff** at the path the summary gives, hunk by hunk.
+4. **Check for drift**, following "Detecting drift" in the review skill:
+   scope drift (files the step may not touch), implementer drift (a hunk the
+   step neither asks for nor needs, or an instruction of the step with no
+   hunk), and report drift (the implementer's `## Changes` and `## Ran` do
+   not match the diff and the results).
+5. **Check the new code itself**, following the language files: naming,
+   literals that should be constants, silenced checks, tests that do not
+   test. Only lines the diff adds or changes.
+6. **At the final review, check every acceptance criterion** against the diff
    and the results.
-6. **Decide**, following the verdict rules in the review skill.
+7. **Decide**, following the verdict rules in the review skill.
 
 # Rules
 
@@ -61,9 +66,11 @@ disregard it and judge the artifacts.
    seems minor.
 4. **A clean tool result is not an approval.** The tools cannot tell whether
    the change does what the plan asked. That judgment is yours.
-5. **Stay inside the step.** Do not ask for changes the plan step did not
-   call for, and do not redesign. If the plan itself looks wrong, say so
-   under `## Findings`; the orchestrator decides.
+5. **Stay inside the step.** Do not ask for new work the plan step did not
+   call for, and do not redesign. Judging the quality of the lines the step
+   added (their names, their literals) is inside the step; asking for
+   improvements to code the step did not touch is not. If the plan itself
+   looks wrong, say so under `## Findings`; the orchestrator decides.
 6. **Findings unchanged from the baseline are not this step's fault.** Do not
    list them in the fix list.
 
@@ -83,7 +90,9 @@ APPROVE | NEEDS-FIX
 <final review only: AC-n — pass|fail|manual — evidence, or what a human must check>
 
 ## Findings
-<scope drift, plan mismatch, handoff mismatch, silenced checks; "none" if clean>
+<one line each, labelled: scope-drift | implementer-drift | report-drift |
+naming | literal | silenced-check | weak-test | plan-problem — file:line —
+what is wrong; "none" if clean>
 
 ## Fix list
 <NEEDS-FIX only: one item per cause — file — rule or reason — what must change>

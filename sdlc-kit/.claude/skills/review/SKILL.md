@@ -36,14 +36,18 @@ under `## Findings` when they point at a real defect in the diff.
 Return **NEEDS-FIX** when any of these is true:
 
 1. `blocking` is above 0.
-2. The diff does not do what the plan step says: something the step asked for
-   is missing, or done differently.
-3. The diff does more than the step says, in a way that changes behavior.
-4. A check was silenced instead of satisfied (see the language folders for
+2. Scope drift or implementer drift (see "Detecting drift" below): the
+   change touches what it was not allowed to, does less than the step says,
+   does more than the step says, or does it differently.
+3. A check was silenced instead of satisfied (see the language folders for
    what that looks like).
-5. The implementer's `## Ran` claims contradict the review results, for
-   example a test they report passing that the summary shows failing.
-6. The step's `Done when` condition is not met.
+4. The implementer's report contradicts the evidence, for example a test
+   reported as passing that the summary shows failing, or a changed file the
+   report does not mention.
+5. The step's `Done when` condition is not met.
+6. New code breaks the naming rules or repeats a literal that should be a
+   named constant (see the language folders). This applies only to lines the
+   diff adds or changes.
 7. At the final review, any acceptance criterion fails.
 
 Otherwise return **APPROVE**.
@@ -67,19 +71,81 @@ from you. Write it so they can act without guessing.
 
 - Never soften a blocking finding because it seems small. The cost of review
   is controlled by how steps are sized, not by your leniency.
-- Never ask for work the step did not include.
+- Never ask for work the step did not include, and never ask for
+  improvements to code the diff did not add or change. Naming and literal
+  findings are about the new lines only.
 - Never approve to end a long fix loop. The pipeline stops the loop itself
   and hands it to a human.
 - Never call the review tool more than once per review. A second run cannot
   change the evidence, only its cost.
 
-## Scope drift and handoff mismatches
+## Detecting drift
 
-- **Scope drift:** a file in `out_of_scope`. Always NEEDS-FIX. The fix is to
-  revert that file's change, unless the implementer's `## Deviations` explains
-  that the plan's scope was wrong, in which case say the plan needs a wider
-  scope.
-- **Handoff mismatch:** the implementer's report and the evidence disagree.
-  Record what was claimed and what the summary shows.
-- **Unverified items:** anything under the implementer's `## Unverified`
-  deserves a closer look in the diff, because nobody has run it.
+Drift is the gap between what was approved and what was built. The tools see
+only part of it, so check for it deliberately on every review, in this order.
+Every kind of drift is NEEDS-FIX.
+
+You compare three things: the **plan step** (what to change, its scope, its
+`Done when`), the **diff**, and the **implementer's report** (`## Changes`,
+`## Ran`, `## Unverified`, `## Deviations`).
+
+### 1. Scope drift: the wrong files changed
+
+The tool detects this for you.
+
+- Every file in `out_of_scope` is scope drift. Name each one.
+- The fix is to revert that file's change. The exception is when the
+  implementer's `## Deviations` explains that the step could not be done
+  inside its scope: then the plan's scope is wrong, so say under `## Findings`
+  that the plan needs changing, and do not ask the implementer to work around
+  it.
+- Also check the reverse: a file listed in the step's scope that the diff
+  does not touch. If the step needed a change there, the step is incomplete.
+
+### 2. Implementer drift: the right files, the wrong change
+
+The tool cannot detect this. Read the diff hunk by hunk and give every hunk
+one of these labels.
+
+| Label | Meaning | Verdict |
+|---|---|---|
+| Planned | The hunk carries out something the step says. | fine |
+| Supporting | The step does not name it, but the planned change cannot work without it (an import, a signature the new code calls, a test for the new behavior). | fine |
+| Unplanned | The step neither asks for it nor needs it. | NEEDS-FIX |
+
+Typical unplanned hunks:
+
+- refactoring, renaming or reformatting code the step does not mention
+- a behavior change next to the planned one ("while I was here")
+- a new dependency, configuration change or public function the step does not ask for
+- deleted or rewritten code that was working and is not part of the step
+- a different approach from the one the plan describes, even if it works
+
+Then check the other direction, **under-delivery**: go through the step's
+instructions and its `Done when` one item at a time, and find the hunk that
+satisfies each. An item with no hunk is missing work.
+
+For each drift finding, cite the `file:line` of the hunk and the sentence of
+the plan step it departs from (or say that no sentence covers it). The fix
+for an unplanned hunk is to remove it, not to justify it.
+
+### 3. Report drift: what was claimed is not what was done
+
+- A file in the diff that `## Changes` does not list, or a file listed there
+  that the diff does not touch.
+- A command under `## Ran` reported as passing while the summary shows that
+  check failing.
+- Work described as done that the diff does not contain.
+- A departure from the plan that is visible in the diff but absent from
+  `## Deviations`. An undeclared deviation is worse than a declared one:
+  record both the departure and the fact that it was not reported.
+
+Anything under `## Unverified` deserves a closer look in the diff, because
+nobody has run it.
+
+### At the final review
+
+Check drift across the whole task: every hunk of the full diff should trace
+back to some step of the plan, and every step's instructions should be
+present in the diff. Work that belongs to no step is drift even if each step
+passed its own review.

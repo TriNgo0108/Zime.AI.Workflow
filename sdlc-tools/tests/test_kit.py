@@ -172,3 +172,41 @@ def test_experiences_skill_example_is_a_valid_entry():
     text = body(KIT / "skills/experiences/SKILL.md")
     example = text.split("```markdown\n", 1)[1].split("\n```", 1)[0]
     assert parse_experience(example).slug == "pyright-needs-venv-activated"
+
+
+# --- drift, naming and literals in the review skill ------------------------------
+
+
+def test_review_skill_covers_every_kind_of_drift():
+    text = body(KIT / "skills/review/SKILL.md")
+    for phrase in (
+        "## Detecting drift",
+        "Scope drift",
+        "Implementer drift",
+        "Report drift",
+        "under-delivery",
+        "Unplanned",
+    ):
+        assert phrase in text, phrase
+
+
+@pytest.mark.parametrize("language", sorted(REGISTRY))
+def test_language_review_covers_drift_naming_and_literals(language):
+    text = (KIT / "skills/review" / language / "REVIEW.md").read_text(encoding="utf-8")
+    for heading in ("## Drift signs in", "## Naming", "## Literals that should be constants"):
+        assert heading in text, f"{language}: {heading}"
+    assert "adds or changes" in text  # the rules apply to new lines only
+
+
+def test_reviewer_receives_the_implementers_change_list():
+    reviewer = body(KIT / "agents/reviewer.md")
+    orchestrator = body(KIT / "skills/sdlc-orchestrator/SKILL.md")
+    assert "`## Changes`" in reviewer.split("# Method")[0]
+    reviewer_dispatch_row = next(line for line in orchestrator.splitlines() if line.startswith("| `reviewer` |"))
+    assert "`## Changes`" in reviewer_dispatch_row
+
+
+def test_reviewer_findings_are_labelled():
+    findings = body(KIT / "agents/reviewer.md").split("## Findings", 1)[1]
+    for label in ("scope-drift", "implementer-drift", "report-drift", "naming", "literal"):
+        assert label in findings, label
