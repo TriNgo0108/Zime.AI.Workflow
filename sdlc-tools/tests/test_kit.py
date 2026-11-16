@@ -1,0 +1,92 @@
+"""Structural checks on the markdown kit: the contracts other parts rely on."""
+import dataclasses
+from pathlib import Path
+
+import pytest
+import yaml
+
+from zime.adapters import REGISTRY
+from zime.config import Config
+from zime.experiences import SECTIONS, TRIGGERS
+
+REPO = Path(__file__).parents[2]
+KIT = REPO / "sdlc-kit" / ".claude"
+AGENTS = ["researcher", "planner", "implementer", "reviewer"]
+
+
+def fm(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8").split("---")[1])
+
+
+def body(path: Path) -> str:
+    return path.read_text(encoding="utf-8").split("---", 2)[2]
+
+
+@pytest.mark.parametrize("name", AGENTS)
+def test_agent_front_matter(name):
+    meta = fm(KIT / "agents" / f"{name}.md")
+    assert meta["name"] == name and meta["description"] and meta["model"] and meta["tools"]
+
+
+def test_reviewer_has_one_tool_beyond_reading():
+    tools = [t.strip() for t in fm(KIT / "agents/reviewer.md")["tools"].split(",")]
+    assert tools == ["Read", "Grep", "Glob", "mcp__sdlc__review"]
+
+
+def test_only_the_implementer_can_edit():
+    for name in AGENTS:
+        tools = [t.strip() for t in fm(KIT / "agents" / f"{name}.md")["tools"].split(",")]
+        assert ("Edit" in tools) == (name == "implementer")
+
+
+@pytest.mark.parametrize(
+    "name,headings",
+    [
+        ("researcher", ["## Locations", "## Flow", "## Tests", "## Gaps", "## Confidence"]),
+        ("implementer", ["## Changes", "## Ran", "## Unverified", "## Deviations", "## Handoff"]),
+        ("reviewer", ["## Verdict", "## Evidence", "## Acceptance", "## Findings", "## Fix list"]),
+    ],
+)
+def test_output_contract_headings(name, headings):
+    text = body(KIT / "agents" / f"{name}.md").split("# Output Contract", 1)[1]
+    positions = [text.index(h) for h in headings]
+    assert positions == sorted(positions)
+
+
+@pytest.mark.parametrize("name", AGENTS)
+def test_agent_sections(name):
+    text = body(KIT / "agents" / f"{name}.md")
+    for heading in ("# Dispatch Precedence", "# Input Contract", "# Rules", "# Output Contract"):
+        assert heading in text
+
+
+@pytest.mark.parametrize("name", AGENTS)
+def test_bodies_are_harness_neutral(name):
+    assert "mcp__" not in body(KIT / "agents" / f"{name}.md")
+
+
+def test_planner_example_passes_the_validator():
+    from zime.plan import validate_plan
+
+    text = body(KIT / "agents/planner.md")
+    example = text.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+    assert validate_plan(example, "- AC-1: a\n- AC-2: b\n") == []
+
+
+def test_review_skill_files_exist():
+    assert fm(KIT / "skills/review/SKILL.md")["name"] == "review"
+    for rel in ["review/python/REVIEW.md", "review/typescript/REVIEW.md"]:
+        assert (KIT / "skills" / rel).exists()
+
+
+def test_every_registered_language_has_a_review_folder_naming_its_checks():
+    for language, adapter in REGISTRY.items():
+        text = (KIT / "skills/review" / language / "REVIEW.md").read_text(encoding="utf-8")
+        for check in adapter.checks(Path(".")):
+            assert f"`{check.name}`" in text, f"{language}: {check.name}"
+
+
+def test_review_skill_explains_every_status():
+    text = body(KIT / "skills/review/SKILL.md")
+    for word in ("blocking", "tool-missing", "timeout", "not-configured", "tool-failure", "out_of_scope", "truncated"):
+        assert word in text
