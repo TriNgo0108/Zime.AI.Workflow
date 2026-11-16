@@ -5,16 +5,62 @@ This module knows the file's shape. The legal moves on it are in `zime.state`.
 
 import re
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 
 import yaml
 
 from zime.errors import ZimeError
+from zime.yaml_io import dump_yaml
 
-STAGES = ("intake", "research", "plan", "implement", "final-review", "done")
-TASK_STATUSES = ("in-progress", "awaiting-approval", "blocked", "done")
-STEP_STATUSES = ("pending", "in-progress", "review", "review-pass", "fixing", "blocked")
-FINAL_STATUSES = ("pending", "review", "needs-fix", "approved")
+
+class Stage(StrEnum):
+    """Where a task is in the pipeline."""
+
+    INTAKE = "intake"
+    RESEARCH = "research"
+    PLAN = "plan"
+    IMPLEMENT = "implement"
+    FINAL_REVIEW = "final-review"
+    DONE = "done"
+
+
+class StageProgress(StrEnum):
+    """How far one of the document stages (intake, research, plan) has got."""
+
+    PENDING = "pending"
+    IN_PROGRESS = "in-progress"
+    DONE = "done"
+
+
+class TaskStatus(StrEnum):
+    """Whether a task can move, waits for the human, or is finished."""
+
+    IN_PROGRESS = "in-progress"
+    AWAITING_APPROVAL = "awaiting-approval"
+    BLOCKED = "blocked"
+    DONE = "done"
+
+
+class StepStatus(StrEnum):
+    """Where one plan step is between implementation and its G1 review."""
+
+    PENDING = "pending"
+    IN_PROGRESS = "in-progress"
+    REVIEW = "review"
+    REVIEW_PASS = "review-pass"
+    FIXING = "fixing"
+    BLOCKED = "blocked"
+
+
+class FinalReviewStatus(StrEnum):
+    """Where the G2 review of the whole task stands."""
+
+    PENDING = "pending"
+    REVIEW = "review"
+    NEEDS_FIX = "needs-fix"
+    APPROVED = "approved"
+
 
 TASKS_DIR = "docs/tasks"
 STATE_FILE = "pipeline.yaml"
@@ -69,9 +115,7 @@ def save_state(root: Path, task_state: dict) -> None:
     ordered_state.update({key: value for key, value in task_state.items() if key not in ordered_state})
 
     temporary_path = path.with_name(STATE_FILE + ".tmp")
-    temporary_path.write_text(
-        yaml.safe_dump(ordered_state, sort_keys=False, allow_unicode=True), encoding="utf-8", newline="\n"
-    )
+    temporary_path.write_text(dump_yaml(ordered_state), encoding="utf-8", newline="\n")
     temporary_path.replace(path)
 
 
@@ -110,7 +154,7 @@ def unfinished_tasks(root: Path) -> list[dict]:
         except ZimeError as error:
             unfinished.append({"id": folder.name, "error": str(error)})
             continue
-        if task_state["status"] != "done":
+        if task_state["status"] != TaskStatus.DONE:
             unfinished.append(task_state)
     return unfinished
 
@@ -133,10 +177,11 @@ def _missing_key(mapping: dict, required_keys: tuple[str, ...]) -> str | None:
     return next((key for key in required_keys if key not in mapping), None)
 
 
-def _not_allowed(label: str, value: object, allowed: tuple[str, ...]) -> str | None:
-    if value in allowed:
+def _not_allowed(label: str, value: object, allowed: type[StrEnum]) -> str | None:
+    allowed_values = tuple(allowed)
+    if value in allowed_values:
         return None
-    return f"{label} '{value}' is not one of {', '.join(allowed)}"
+    return f"{label} '{value}' is not one of {', '.join(allowed_values)}"
 
 
 def _is_whole_number(value: object) -> bool:
@@ -149,9 +194,7 @@ def _task_problem(task_state: dict) -> str | None:
         return f"missing key '{missing}'"
     if not isinstance(task_state["stages"], dict):
         return "'stages' must be a mapping"
-    return _not_allowed("stage", task_state["stage"], STAGES) or _not_allowed(
-        "status", task_state["status"], TASK_STATUSES
-    )
+    return _not_allowed("stage", task_state["stage"], Stage) or _not_allowed("status", task_state["status"], TaskStatus)
 
 
 def _steps_problem(task_state: dict) -> str | None:
@@ -175,7 +218,7 @@ def _step_problem(position: int, step: object) -> str | None:
     for counter in _STEP_COUNTERS:
         if not _is_whole_number(step[counter]):
             return f"step {position} '{counter}' must be a whole number"
-    return _not_allowed(f"step {step['id']} status", step["status"], STEP_STATUSES)
+    return _not_allowed(f"step {step['id']} status", step["status"], StepStatus)
 
 
 def _final_review_problem(task_state: dict) -> str | None:
@@ -185,7 +228,7 @@ def _final_review_problem(task_state: dict) -> str | None:
     missing = _missing_key(final_review, _FINAL_REVIEW_KEYS)
     if missing:
         return f"final_review is missing key '{missing}'"
-    return _not_allowed("final_review status", final_review["status"], FINAL_STATUSES)
+    return _not_allowed("final_review status", final_review["status"], FinalReviewStatus)
 
 
 def _history_problem(task_state: dict) -> str | None:

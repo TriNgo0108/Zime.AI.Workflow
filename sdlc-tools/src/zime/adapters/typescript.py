@@ -15,8 +15,8 @@ from zime.adapters.base import (
     read_text_file,
 )
 from zime.adapters.junit import TEST_FAILURE_RULE, JunitDialect, read_junit_report
-from zime.plan import STATIC_CHECKS, TEST_CHECKS
-from zime.sarif import Finding
+from zime.plan import CheckKind
+from zime.sarif import Finding, Level
 
 # Exit codes that mean the tool ran normally: 0 = clean, 1 = it found problems.
 _RAN_NORMALLY = (0, 1)
@@ -64,7 +64,7 @@ class EslintJsonParser(OutputParser):
         return Finding(
             check="",
             rule=message.get("ruleId") or "eslint",
-            level="error" if message.get("severity") == ESLINT_ERROR_SEVERITY else "warning",
+            level=Level.ERROR if message.get("severity") == ESLINT_ERROR_SEVERITY else Level.WARNING,
             file=file,
             line=message.get("line"),
             message=message.get("message", ""),
@@ -99,7 +99,7 @@ class JestReportParser(OutputParser):
 
     @staticmethod
     def _finding(file: str, line: int | None, message: str) -> Finding:
-        return Finding("", TEST_FAILURE_RULE, "error", file, line, message)
+        return Finding("", TEST_FAILURE_RULE, Level.ERROR, file, line, message)
 
 
 class VitestReportParser(OutputParser):
@@ -169,8 +169,8 @@ class TypeScriptAdapter(LanguageAdapter):
     def checks(self, project_root: Path) -> list[Check]:
         has_tsconfig = (project_root / "tsconfig.json").is_file()
         return [
-            Check("tsc", STATIC_CHECKS, "tsc", _tsc_arguments if has_tsconfig else None, TscOutputParser()),
-            Check("eslint", STATIC_CHECKS, "eslint", _eslint_arguments, EslintJsonParser()),
+            Check("tsc", CheckKind.STATIC, "tsc", _tsc_arguments if has_tsconfig else None, TscOutputParser()),
+            Check("eslint", CheckKind.STATIC, "eslint", _eslint_arguments, EslintJsonParser()),
             self._tests_check(project_root),
         ]
 
@@ -179,6 +179,6 @@ class TypeScriptAdapter(LanguageAdapter):
         packages = _declared_packages(project_root)
         for runner_name, build_arguments in _TEST_RUNNERS:
             if runner_name in packages:
-                return Check("tests", TEST_CHECKS, runner_name, build_arguments, TestReportParser())
+                return Check("tests", CheckKind.TESTS, runner_name, build_arguments, TestReportParser())
         # No known runner: the check exists but is not configured, which blocks a review.
-        return Check("tests", TEST_CHECKS, "", None, TestReportParser())
+        return Check("tests", CheckKind.TESTS, "", None, TestReportParser())

@@ -1,14 +1,19 @@
 """The outcomes a check can have. A status is a value, never an exception."""
 
-OK = "ok"
-FINDINGS = "findings"
-TOOL_MISSING = "tool-missing"
-TIMEOUT = "timeout"
-NOT_CONFIGURED = "not-configured"
-TOOL_FAILURE = "tool-failure"
+from enum import StrEnum
+
+
+class CheckStatus(StrEnum):
+    OK = "ok"
+    FINDINGS = "findings"
+    TOOL_MISSING = "tool-missing"
+    TIMEOUT = "timeout"
+    NOT_CONFIGURED = "not-configured"
+    TOOL_FAILURE = "tool-failure"
+
 
 # The check ran to the end and its result can be trusted.
-COMPLETED_STATUSES = frozenset({OK, FINDINGS})
+COMPLETED_STATUSES = frozenset({CheckStatus.OK, CheckStatus.FINDINGS})
 
 
 def check_completed(status: str) -> bool:

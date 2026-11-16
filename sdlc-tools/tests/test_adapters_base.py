@@ -4,7 +4,6 @@ from dataclasses import replace
 from pathlib import Path
 
 from conftest import write
-from zime import check_status
 from zime.adapters import adapter_for
 from zime.adapters.base import (
     Check,
@@ -19,6 +18,7 @@ from zime.adapters.base import (
     run_check,
     to_repo_relative_path,
 )
+from zime.check_status import CheckStatus
 from zime.config import Config
 from zime.sarif import Finding
 
@@ -121,40 +121,40 @@ def run(check, tmp_path, runner=None, config=None):
 
 
 def test_status_ok(tmp_path):
-    assert run(CHECK, tmp_path) == (check_status.OK, [])
+    assert run(CHECK, tmp_path) == (CheckStatus.OK, [])
 
 
 def test_status_findings_are_stamped_with_the_check_name(tmp_path):
     result = run(replace(CHECK, parser=FixedParser(ParseOutcome.parsed(ONE_FINDING))), tmp_path)
-    assert result.status == check_status.FINDINGS
+    assert result.status == CheckStatus.FINDINGS
     assert result.findings == [Finding("x", "R1", "error", "a.py", 1, "m")]
 
 
 def test_status_tool_missing(tmp_path):
-    assert run(replace(CHECK, executable="no-such-tool-zz"), tmp_path).status == check_status.TOOL_MISSING
+    assert run(replace(CHECK, executable="no-such-tool-zz"), tmp_path).status == CheckStatus.TOOL_MISSING
 
 
 def test_status_timeout(tmp_path):
     def times_out(command_line, working_directory, timeout):
         raise subprocess.TimeoutExpired(command_line, timeout)
 
-    assert run(CHECK, tmp_path, times_out).status == check_status.TIMEOUT
+    assert run(CHECK, tmp_path, times_out).status == CheckStatus.TIMEOUT
 
 
 def test_status_tool_missing_when_it_cannot_start(tmp_path):
     def cannot_start(command_line, working_directory, timeout):
         raise OSError("not executable")
 
-    assert run(CHECK, tmp_path, cannot_start).status == check_status.TOOL_MISSING
+    assert run(CHECK, tmp_path, cannot_start).status == CheckStatus.TOOL_MISSING
 
 
 def test_status_not_configured(tmp_path):
-    assert run(replace(CHECK, build_arguments=None), tmp_path).status == check_status.NOT_CONFIGURED
+    assert run(replace(CHECK, build_arguments=None), tmp_path).status == CheckStatus.NOT_CONFIGURED
 
 
 def test_unreadable_output_is_tool_failure(tmp_path):
     unreadable = FixedParser(ParseOutcome.unreadable("garbage"))
-    assert run(replace(CHECK, parser=unreadable), tmp_path) == (check_status.TOOL_FAILURE, [])
+    assert run(replace(CHECK, parser=unreadable), tmp_path) == (CheckStatus.TOOL_FAILURE, [])
 
 
 def test_parser_receives_the_tool_run(tmp_path):
@@ -191,7 +191,7 @@ def test_config_override_replaces_the_command(tmp_path):
         seen.append(command_line)
         return subprocess.CompletedProcess(command_line, 0, "", "")
 
-    assert run(replace(CHECK, build_arguments=None), tmp_path, spy, config).status == check_status.OK
+    assert run(replace(CHECK, build_arguments=None), tmp_path, spy, config).status == CheckStatus.OK
     assert seen[0][1:3] == ["-c", "pass"] and seen[0][3].endswith("x.out")
 
 

@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 from zime.adapters.base import ParseOutcome, ToolRun, first_line
-from zime.sarif import Finding
+from zime.sarif import Finding, Level
 
 TEST_FAILURE_RULE = "test-failure"
 _FAILURE_ELEMENTS = ("failure", "error")
@@ -55,7 +55,7 @@ def _to_finding(test_case: ET.Element, failure: ET.Element, tool_run: ToolRun, d
     return Finding(
         check="",
         rule=TEST_FAILURE_RULE,
-        level="error",
+        level=Level.ERROR,
         file=tool_run.repo_relative(file) if file else "",
         line=line,
         message=f"{test_name}: {summary}",

@@ -229,4 +229,26 @@ Ruff enforces most of these; the rule set is in `sdlc-tools/pyproject.toml`.
     is never caught. An error from a library is caught at the call that
     produces it and turned into a value or a `ZimeError` there.
   - Parsers and adapters raise nothing.
+- **Related strings are a `StrEnum`.** A set of text values that belong
+  together is one enum, defined next to the code that owns it, and code
+  refers to the member, never the literal:
+
+  | Enum | Module | Values |
+  |---|---|---|
+  | `Stage` | `state_store` | intake, research, plan, implement, final-review, done |
+  | `StageProgress` | `state_store` | pending, in-progress, done |
+  | `TaskStatus` | `state_store` | in-progress, awaiting-approval, blocked, done |
+  | `StepStatus` | `state_store` | pending, in-progress, review, review-pass, fixing, blocked |
+  | `FinalReviewStatus` | `state_store` | pending, review, needs-fix, approved |
+  | `Verdict` | `state` | approve, needs-fix |
+  | `CheckKind` | `plan` | static, tests |
+  | `CheckStatus` | `check_status` | ok, findings, tool-missing, timeout, not-configured, tool-failure |
+  | `Level` | `sarif` | error, warning, note |
+  | `BaselineState` | `sarif` | new, unchanged |
+  | `Trigger` | `experiences` | surprise, repeated-failure, tool |
+  | `ExperienceStage` | `experiences` | research, plan, implement, review |
+  | `BlockOn` | `config` | error, warning |
+
+  Files on disk hold the plain text value: `yaml_io.dump_yaml` writes a
+  member as its value, and a value read back compares equal to its member.
 - **Small functions.** Complexity is capped at 10 per function.

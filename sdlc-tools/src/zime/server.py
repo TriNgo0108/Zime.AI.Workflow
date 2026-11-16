@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import yaml
 from mcp.server.mcpserver import MCPServer
 
 from zime.adapters.base import run_subprocess
@@ -10,6 +9,7 @@ from zime.config import load_config
 from zime.errors import ZimeError
 from zime.gitutil import repo_root
 from zime.review import run_review
+from zime.yaml_io import dump_yaml
 
 mcp = MCPServer("sdlc")
 
@@ -47,8 +47,8 @@ def review(task_id: str, target: str) -> str:
         root = repo_root(Path.cwd())
         summary = run_review(root, task_id, target, load_config(root), runner=run_subprocess)
     except ZimeError as error:
-        return yaml.safe_dump({"error": str(error)}, sort_keys=False, allow_unicode=True)
-    return yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
+        return dump_yaml({"error": str(error)})
+    return dump_yaml(summary)
 
 
 def main() -> None:

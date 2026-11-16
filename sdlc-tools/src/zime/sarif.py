@@ -4,16 +4,29 @@ import hashlib
 import re
 from collections import Counter
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import NamedTuple
 
-from zime import check_status
+from zime.check_status import CheckStatus, check_completed
 
 SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 VERSION = "2.1.0"
 FINGERPRINT_KEY = "zime/v1"
-LEVELS = ("error", "warning", "note")
-BASELINE_NEW = "new"
-BASELINE_UNCHANGED = "unchanged"
+
+
+class Level(StrEnum):
+    """How serious a finding is."""
+
+    ERROR = "error"
+    WARNING = "warning"
+    NOTE = "note"
+
+
+class BaselineState(StrEnum):
+    """Whether a finding existed before the work began."""
+
+    NEW = "new"
+    UNCHANGED = "unchanged"
 
 
 @dataclass(frozen=True)
@@ -46,11 +59,11 @@ def build_sarif(findings_by_check: dict[str, list[Finding]], statuses: dict[str,
     runs = []
     for check_name in check_names:
         findings = findings_by_check.get(check_name, [])
-        status = statuses.get(check_name, check_status.FINDINGS if findings else check_status.OK)
+        status = statuses.get(check_name, CheckStatus.FINDINGS if findings else CheckStatus.OK)
         runs.append(
             {
                 "tool": {"driver": {"name": check_name}},
-                "invocations": [{"executionSuccessful": check_status.check_completed(status)}],
+                "invocations": [{"executionSuccessful": check_completed(status)}],
                 "properties": {"status": status},
                 "results": [_to_sarif_result(finding) for finding in findings],
             }
@@ -59,7 +72,7 @@ def build_sarif(findings_by_check: dict[str, list[Finding]], statuses: dict[str,
 
 
 def read_statuses(sarif: dict) -> dict[str, str]:
-    return {_check_name(run): run.get("properties", {}).get("status", check_status.OK) for run in sarif["runs"]}
+    return {_check_name(run): run.get("properties", {}).get("status", CheckStatus.OK) for run in sarif["runs"]}
 
 
 def read_findings(sarif: dict) -> list[JudgedFinding]:
@@ -68,7 +81,7 @@ def read_findings(sarif: dict) -> list[JudgedFinding]:
     for run in sarif["runs"]:
         for result in run.get("results", []):
             finding = _from_sarif_result(_check_name(run), result)
-            judged_findings.append(JudgedFinding(finding, result.get("baselineState", BASELINE_NEW)))
+            judged_findings.append(JudgedFinding(finding, result.get("baselineState", BaselineState.NEW)))
     return judged_findings
 
 
@@ -87,9 +100,9 @@ def apply_baseline(sarif: dict, baseline: dict | None) -> dict:
             identity = fingerprint(_from_sarif_result(_check_name(run), result))
             if unmatched_baseline[identity] > 0:
                 unmatched_baseline[identity] -= 1
-                result["baselineState"] = BASELINE_UNCHANGED
+                result["baselineState"] = BaselineState.UNCHANGED
             else:
-                result["baselineState"] = BASELINE_NEW
+                result["baselineState"] = BaselineState.NEW
     return sarif
 
 
@@ -100,7 +113,7 @@ def _check_name(run: dict) -> str:
 def _to_sarif_result(finding: Finding) -> dict:
     result: dict = {
         "ruleId": finding.rule,
-        "level": finding.level if finding.level in LEVELS else "error",
+        "level": finding.level if finding.level in tuple(Level) else Level.ERROR,
         "message": {"text": finding.message},
         "partialFingerprints": {FINGERPRINT_KEY: fingerprint(finding)},
     }
@@ -122,7 +135,7 @@ def _from_sarif_result(check_name: str, result: dict) -> Finding:
     return Finding(
         check=check_name,
         rule=result.get("ruleId") or check_name,
-        level=result.get("level", "error"),
+        level=result.get("level", Level.ERROR),
         file=file,
         line=line,
         message=result.get("message", {}).get("text", ""),

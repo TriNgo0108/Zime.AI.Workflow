@@ -5,17 +5,16 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-import yaml
-
 from zime import experiences, state
 from zime.adapters.base import run_subprocess
 from zime.config import load_config
 from zime.errors import ZimeError
 from zime.gitutil import head_commit, is_dirty, repo_root
 from zime.next_action import next_action
-from zime.plan import parse_plan, validate_plan
+from zime.plan import CheckKind, parse_plan, validate_plan
 from zime.review import capture_baseline, run_review
-from zime.state_store import STATE_FILE, TASKS_DIR, load_state, task_dir, unfinished_tasks
+from zime.state_store import STATE_FILE, TASKS_DIR, Stage, TaskStatus, load_state, task_dir, unfinished_tasks
+from zime.yaml_io import dump_yaml
 
 EXIT_OK = 0
 EXIT_REFUSED = 1
@@ -40,7 +39,7 @@ def _read_task_file(root: Path, task_id: str, file_name: str) -> str:
 
 
 def _to_yaml(document: dict) -> str:
-    return yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
+    return dump_yaml(document)
 
 
 # --- command handlers ---------------------------------------------------------
@@ -113,7 +112,7 @@ def plan_check_command(args: argparse.Namespace) -> int:
 def plan_approve_command(args: argparse.Namespace) -> int:
     root = _find_repo_root()
     task_state = load_state(root, args.id)
-    if task_state["stage"] != "plan" or task_state["status"] != "awaiting-approval":
+    if task_state["stage"] != Stage.PLAN or task_state["status"] != TaskStatus.AWAITING_APPROVAL:
         raise ZimeError(
             f"only a plan in status awaiting-approval can be approved; "
             f"task is at {task_state['stage']}/{task_state['status']}"
@@ -265,13 +264,13 @@ def _add_step_commands(subcommands: argparse._SubParsersAction) -> None:
     verdict_parser = _add_command(step_commands, "verdict", step_verdict_command, "record the reviewer's verdict")
     verdict_parser.add_argument("id")
     verdict_parser.add_argument("step", type=int)
-    verdict_parser.add_argument("verdict", choices=state.VERDICTS)
+    verdict_parser.add_argument("verdict", choices=[verdict.value for verdict in state.Verdict])
 
     add_parser = _add_command(step_commands, "add", step_add_command, "add a fix step after a failed final review")
     add_parser.add_argument("id")
     add_parser.add_argument("--name", required=True)
     add_parser.add_argument("--scope", nargs="+", required=True)
-    add_parser.add_argument("--checks", nargs="+", default=["static", "tests"])
+    add_parser.add_argument("--checks", nargs="+", default=[kind.value for kind in CheckKind])
 
 
 def _add_review_commands(subcommands: argparse._SubParsersAction) -> None:
@@ -279,7 +278,7 @@ def _add_review_commands(subcommands: argparse._SubParsersAction) -> None:
     _add_command(final_commands, "start", final_start_command, "start the final review").add_argument("id")
     final_verdict_parser = _add_command(final_commands, "verdict", final_verdict_command, "record the final verdict")
     final_verdict_parser.add_argument("id")
-    final_verdict_parser.add_argument("verdict", choices=state.VERDICTS)
+    final_verdict_parser.add_argument("verdict", choices=[verdict.value for verdict in state.Verdict])
 
     review_parser = _add_command(
         subcommands, "review", review_command, "run the review for a step or 'final' and print the summary"
@@ -293,7 +292,9 @@ def _add_experience_commands(subcommands: argparse._SubParsersAction) -> None:
     search_parser = _add_command(
         experience_commands, "search", experience_search_command, "find experiences by metadata"
     )
-    search_parser.add_argument("--stage", nargs="+", required=True, choices=experiences.EXP_STAGES)
+    search_parser.add_argument(
+        "--stage", nargs="+", required=True, choices=[stage.value for stage in experiences.ExperienceStage]
+    )
     for filter_name in _SEARCH_FILTERS:
         search_parser.add_argument(f"--{filter_name}", nargs="+", default=[])
 

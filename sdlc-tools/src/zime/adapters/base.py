@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote
 
-from zime import check_status
+from zime.check_status import CheckStatus
 from zime.config import Config
 from zime.sarif import Finding
 
@@ -139,26 +139,26 @@ def run_check(check: Check, context: CheckContext, runner: CommandRunner = run_s
 
     command = _build_command(check, context, report_file)
     if command is None:
-        return CheckResult(check_status.NOT_CONFIGURED, [])
+        return CheckResult(CheckStatus.NOT_CONFIGURED, [])
     executable_path = resolve_executable(command[0], context.project_root)
     if executable_path is None:
-        return CheckResult(check_status.TOOL_MISSING, [])
+        return CheckResult(CheckStatus.TOOL_MISSING, [])
 
     try:
         completed = runner([executable_path, *command[1:]], context.project_root, context.config.check_timeout_seconds)
     except subprocess.TimeoutExpired:
-        return CheckResult(check_status.TIMEOUT, [])
+        return CheckResult(CheckStatus.TIMEOUT, [])
     except OSError:
-        return CheckResult(check_status.TOOL_MISSING, [])
+        return CheckResult(CheckStatus.TOOL_MISSING, [])
 
     tool_run = ToolRun(
         completed.returncode, completed.stdout or "", report_file, context.project_root, context.repo_root
     )
     outcome = check.parser.parse(tool_run)
     if not outcome.is_readable:
-        return CheckResult(check_status.TOOL_FAILURE, [])
+        return CheckResult(CheckStatus.TOOL_FAILURE, [])
     findings = [replace(finding, check=check.name) for finding in outcome.findings]
-    return CheckResult(check_status.FINDINGS if findings else check_status.OK, findings)
+    return CheckResult(CheckStatus.FINDINGS if findings else CheckStatus.OK, findings)
 
 
 def _build_command(check: Check, context: CheckContext, report_file: Path) -> list[str] | None:

@@ -9,8 +9,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from zime.errors import ZimeError
-from zime.plan import CHECK_KINDS
-from zime.state_store import FINAL_TARGET, find_step, review_name
+from zime.plan import CheckKind
+from zime.state_store import FINAL_TARGET, FinalReviewStatus, StepStatus, find_step, review_name
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ class StepTarget(ReviewTarget):
 
     def describe(self, task_state: dict) -> ReviewSubject:
         step = find_step(task_state, self.step_id)
-        if step["status"] != "review":
+        if step["status"] != StepStatus.REVIEW:
             raise ZimeError(f"step {step['id']} is {step['status']}, not in review; submit it first")
         return ReviewSubject(
             target=str(self.step_id),
@@ -66,7 +66,7 @@ class FinalTarget(ReviewTarget):
 
     def describe(self, task_state: dict) -> ReviewSubject:
         final_review = task_state["final_review"]
-        if final_review["status"] != "review":
+        if final_review["status"] != FinalReviewStatus.REVIEW:
             raise ZimeError(
                 f"the final review is {final_review['status']}, not in review; run: zime final start {task_state['id']}"
             )
@@ -76,7 +76,7 @@ class FinalTarget(ReviewTarget):
             commit=final_review["commit"],
             base_commit=task_state["base_commit"],
             scope=tuple(entry for step in task_state["steps"] for entry in step["scope"]),
-            check_kinds=frozenset(CHECK_KINDS),
+            check_kinds=frozenset(CheckKind),
         )
 
 

@@ -3,13 +3,11 @@
 import fnmatch
 import re
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from zime.errors import ZimeError
 from zime.front_matter import split_front_matter
 
-STATIC_CHECKS = "static"
-TEST_CHECKS = "tests"
-CHECK_KINDS = (STATIC_CHECKS, TEST_CHECKS)
 PLAN_DOCUMENT = "plan.md"
 DONE_WHEN_MARKER = "Done when:"
 NO_TESTS_MARKER = "No tests because:"
@@ -18,12 +16,19 @@ _ACCEPTANCE_CRITERION_LINE = re.compile(r"^- (AC-\d+):", re.MULTILINE)
 _STEP_HEADING = re.compile(r"^#{1,6}\s*Step\s+(\d+)\b.*$", re.MULTILINE)
 
 
+class CheckKind(StrEnum):
+    """The two groups of checks a step can ask its review to run."""
+
+    STATIC = "static"
+    TESTS = "tests"
+
+
 @dataclass
 class PlanStep:
     id: int
     name: str
     scope: list[str]
-    checks: list[str] = field(default_factory=lambda: list(CHECK_KINDS))
+    checks: list[str] = field(default_factory=lambda: list(CheckKind))
     covers: list[str] = field(default_factory=list)
 
 
@@ -82,7 +87,7 @@ def _to_plan_step(raw_step: dict) -> PlanStep:
         id=step_id if is_whole_number else 0,
         name=str(raw_step.get("name") or "").strip(),
         scope=_text_list(raw_step.get("scope")),
-        checks=_text_list(raw_step["checks"]) if "checks" in raw_step else list(CHECK_KINDS),
+        checks=_text_list(raw_step["checks"]) if "checks" in raw_step else list(CheckKind),
         covers=_text_list(raw_step.get("covers")),
     )
 
@@ -107,11 +112,11 @@ def _field_problems(step: PlanStep, label: str) -> list[str]:
         problems.append(f"{label}: name is missing")
     if not step.scope:
         problems.append(f"{label}: scope is empty; list the files this step may change")
-    unknown_checks = [check for check in step.checks if check not in CHECK_KINDS]
+    unknown_checks = [check for check in step.checks if check not in tuple(CheckKind)]
     if unknown_checks:
-        problems.append(f"{label}: unknown checks {unknown_checks}; allowed: {list(CHECK_KINDS)}")
-    if STATIC_CHECKS not in step.checks:
-        problems.append(f"{label}: checks must include '{STATIC_CHECKS}'")
+        problems.append(f"{label}: unknown checks {unknown_checks}; allowed: {', '.join(CheckKind)}")
+    if CheckKind.STATIC not in step.checks:
+        problems.append(f"{label}: checks must include '{CheckKind.STATIC}'")
     return problems
 
 
@@ -129,8 +134,8 @@ def _section_problems(step: PlanStep, label: str, section: str | None) -> list[s
     problems = []
     if DONE_WHEN_MARKER not in section:
         problems.append(f"{label}: section 'Step {step.id}' has no '{DONE_WHEN_MARKER}' line")
-    if TEST_CHECKS not in step.checks and NO_TESTS_MARKER not in section:
+    if CheckKind.TESTS not in step.checks and NO_TESTS_MARKER not in section:
         problems.append(
-            f"{label}: checks omit '{TEST_CHECKS}', so section 'Step {step.id}' needs a '{NO_TESTS_MARKER}' line"
+            f"{label}: checks omit '{CheckKind.TESTS}', so section 'Step {step.id}' needs a '{NO_TESTS_MARKER}' line"
         )
     return problems

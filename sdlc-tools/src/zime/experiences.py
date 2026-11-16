@@ -8,23 +8,19 @@ import fnmatch
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple
 
 import yaml
 
-from zime import check_status
+from zime.check_status import check_completed
 from zime.errors import ZimeError
 from zime.front_matter import split_front_matter
 from zime.state_store import TASKS_DIR, load_state, task_dir
 
 EXPERIENCES_DIR = "docs/experiences"
 EXPERIENCE_DOCUMENT = "an experience"
-SURPRISE = "surprise"
-REPEATED_FAILURE = "repeated-failure"
-TOOL = "tool"
-TRIGGERS = (SURPRISE, REPEATED_FAILURE, TOOL)
-EXP_STAGES = ("research", "plan", "implement", "review")
 SECTIONS = ("Situation", "What happened", "Lesson", "Apply when")
 BLOCKED_EVENT_MARKER = "blocked ("
 
@@ -34,6 +30,23 @@ _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SECTION_HEADING = re.compile(r"^## (.+?)\s*$", re.MULTILINE)
 # How much each kind of overlap counts when ranking matches: the more specific, the more.
 _MATCH_WEIGHTS = {"rules": 4, "tools": 3, "paths": 2, "languages": 1, "keywords": 1}
+
+
+class Trigger(StrEnum):
+    """Why an experience was worth writing."""
+
+    SURPRISE = "surprise"
+    REPEATED_FAILURE = "repeated-failure"
+    TOOL = "tool"
+
+
+class ExperienceStage(StrEnum):
+    """The stage of later tasks in which a lesson should be applied."""
+
+    RESEARCH = "research"
+    PLAN = "plan"
+    IMPLEMENT = "implement"
+    REVIEW = "review"
 
 
 @dataclass
@@ -109,8 +122,8 @@ def _find_metadata_problem(metadata: dict) -> str | None:
             bool(_SLUG.match(str(metadata["slug"]))),
             f"slug '{metadata['slug']}' is invalid: use lowercase letters, digits and hyphens",
         ),
-        (metadata["trigger"] in TRIGGERS, f"trigger '{metadata['trigger']}' is not one of {', '.join(TRIGGERS)}"),
-        (metadata["stage"] in EXP_STAGES, f"stage '{metadata['stage']}' is not one of {', '.join(EXP_STAGES)}"),
+        (metadata["trigger"] in tuple(Trigger), _not_one_of("trigger", metadata["trigger"], Trigger)),
+        (metadata["stage"] in tuple(ExperienceStage), _not_one_of("stage", metadata["stage"], ExperienceStage)),
         (not_a_list is None, f"experience metadata '{not_a_list}' must be a list (use [] for none)"),
         (
             bool(str(metadata["evidence"] or "").strip()),
@@ -118,6 +131,10 @@ def _find_metadata_problem(metadata: dict) -> str | None:
         ),
     )
     return next((problem for rule_holds, problem in rules if not rule_holds), None)
+
+
+def _not_one_of(field_name: str, value: object, allowed: type[StrEnum]) -> str:
+    return f"{field_name} '{value}' is not one of {', '.join(allowed)}"
 
 
 def _read_sections(body: str) -> dict[str, str]:
@@ -246,7 +263,10 @@ def _repeated_failure_fired(root: Path, task_id: str) -> str | None:
     history = load_state(root, task_id)["history"]
     if any(BLOCKED_EVENT_MARKER in str(entry.get("event", "")) for entry in history):
         return None
-    return f"trigger '{REPEATED_FAILURE}' needs a blocked event in the task history; this task never reached a fix cap"
+    return (
+        f"trigger '{Trigger.REPEATED_FAILURE}' needs a blocked event in the task history; "
+        "this task never reached a fix cap"
+    )
 
 
 def _tool_problem_fired(root: Path, task_id: str) -> str | None:
@@ -254,9 +274,9 @@ def _tool_problem_fired(root: Path, task_id: str) -> str | None:
         if _has_check_that_did_not_run(summary_path):
             return None
     return (
-        f"trigger '{TOOL}' needs a review run where a check could not run "
+        f"trigger '{Trigger.TOOL}' needs a review run where a check could not run "
         "(tool-missing, timeout, not-configured or tool-failure); none found for this task. "
-        f"If a tool's output was misleading, record it as a '{SURPRISE}' instead."
+        f"If a tool's output was misleading, record it as a '{Trigger.SURPRISE}' instead."
     )
 
 
@@ -266,13 +286,11 @@ def _has_check_that_did_not_run(summary_path: Path) -> bool:
     except yaml.YAMLError:
         return False
     checks = summary.get("checks", []) if isinstance(summary, dict) else []
-    return any(
-        isinstance(check, dict) and not check_status.check_completed(check.get("status", "")) for check in checks
-    )
+    return any(isinstance(check, dict) and not check_completed(check.get("status", "")) for check in checks)
 
 
 _TRIGGER_CHECKS: dict[str, Callable[[Path, str], str | None]] = {
-    SURPRISE: _surprise_fired,
-    REPEATED_FAILURE: _repeated_failure_fired,
-    TOOL: _tool_problem_fired,
+    Trigger.SURPRISE: _surprise_fired,
+    Trigger.REPEATED_FAILURE: _repeated_failure_fired,
+    Trigger.TOOL: _tool_problem_fired,
 }

@@ -1,6 +1,7 @@
 """Tunable settings, read from an optional `sdlc.yaml` at the repository root."""
 
 from dataclasses import dataclass, field, fields
+from enum import StrEnum
 from pathlib import Path
 
 import yaml
@@ -8,7 +9,6 @@ import yaml
 from zime.errors import ZimeError
 
 CONFIG_FILE = "sdlc.yaml"
-BLOCK_ON_CHOICES = ("error", "warning")
 _WHOLE_NUMBER_SETTINGS = (
     "max_fix_attempts",
     "max_final_rounds",
@@ -18,11 +18,18 @@ _WHOLE_NUMBER_SETTINGS = (
 )
 
 
+class BlockOn(StrEnum):
+    """The least serious new finding that blocks a review."""
+
+    ERROR = "error"
+    WARNING = "warning"
+
+
 @dataclass(frozen=True)
 class Config:
     max_fix_attempts: int = 3
     max_final_rounds: int = 2
-    block_on: str = "error"
+    block_on: str = BlockOn.ERROR
     summary_row_cap: int = 30
     check_timeout_seconds: int = 600
     experiences_per_dispatch: int = 3
@@ -61,8 +68,8 @@ def _find_settings_problem(settings: object) -> str | None:
         if name in settings and not _is_whole_number(settings[name]):
             return f"{name} must be a non-negative whole number, got {settings[name]!r}"
 
-    if settings.get("block_on", "error") not in BLOCK_ON_CHOICES:
-        return f"block_on must be 'error' or 'warning', got {settings['block_on']!r}"
+    if settings.get("block_on", BlockOn.ERROR) not in tuple(BlockOn):
+        return f"block_on must be '{BlockOn.ERROR}' or '{BlockOn.WARNING}', got {settings['block_on']!r}"
 
     if "commands" in settings and not _is_command_table(settings["commands"]):
         return "commands must map language -> check name -> list of arguments"

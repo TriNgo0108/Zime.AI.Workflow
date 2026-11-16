@@ -10,23 +10,22 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-import yaml
-
-from zime import check_status
 from zime.adapters import REGISTRY
 from zime.adapters.base import CheckContext, CommandRunner, run_check, run_subprocess
-from zime.config import Config
+from zime.check_status import check_completed
+from zime.config import BlockOn, Config
 from zime.errors import ZimeError
 from zime.gitutil import changed_files, diff_text, head_commit, is_dirty
-from zime.plan import CHECK_KINDS, PlanStep, scope_matches
+from zime.plan import CheckKind, PlanStep, scope_matches
 from zime.project_roots import ProjectRoot, roots_for_files, roots_for_scopes
 from zime.review_target import ReviewSubject, select_review_target
-from zime.sarif import BASELINE_NEW, Finding, apply_baseline, build_sarif, read_findings
+from zime.sarif import BaselineState, Finding, Level, apply_baseline, build_sarif, read_findings
 from zime.state_store import TASKS_DIR, load_state, task_dir
+from zime.yaml_io import dump_yaml
 
 BASELINE_FILE = "baseline.sarif"
 EXPERIENCES_DIR = "docs/experiences/"
-_LEVEL_ORDER = {"error": 0, "warning": 1, "note": 2}
+_LEVEL_ORDER = {Level.ERROR: 0, Level.WARNING: 1, Level.NOTE: 2}
 _LEAST_SEVERE = len(_LEVEL_ORDER)
 
 
@@ -40,7 +39,7 @@ class ChecksOutcome(NamedTuple):
         return build_sarif(self.findings, self.statuses)
 
     def checks_that_did_not_run(self) -> list[str]:
-        return [name for name, status in self.statuses.items() if not check_status.check_completed(status)]
+        return [name for name, status in self.statuses.items() if not check_completed(status)]
 
 
 def capture_baseline(
@@ -50,7 +49,7 @@ def capture_baseline(
 
     Refuses when any check cannot run, so missing tools surface before step one.
     """
-    outcome = _run_checks(root, roots_for_scopes(root, steps), frozenset(CHECK_KINDS), config, runner)
+    outcome = _run_checks(root, roots_for_scopes(root, steps), frozenset(CheckKind), config, runner)
     not_run = [f"{name}: {outcome.statuses[name]}" for name in outcome.checks_that_did_not_run()]
     if not_run:
         raise ZimeError(
@@ -161,10 +160,10 @@ def _summarize(  # noqa: PLR0913 - one keyword argument per part of the summary
     reviews_folder: str,
 ) -> dict:
     judged_findings = read_findings(report)
-    new_findings = [judged.finding for judged in judged_findings if judged.baseline_state == BASELINE_NEW]
+    new_findings = [judged.finding for judged in judged_findings if judged.baseline_state == BaselineState.NEW]
     new_findings.sort(key=_severity_then_location)
 
-    blocking_levels = {"error", "warning"} if config.block_on == "warning" else {"error"}
+    blocking_levels = {Level.ERROR, Level.WARNING} if config.block_on == BlockOn.WARNING else {Level.ERROR}
     blocking_findings = [finding for finding in new_findings if finding.level in blocking_levels]
     blocking = len(blocking_findings) + len(out_of_scope) + len(outcome.checks_that_did_not_run())
 
@@ -175,8 +174,8 @@ def _summarize(  # noqa: PLR0913 - one keyword argument per part of the summary
         "languages": languages,
         "checks": [{"name": name, "status": status} for name, status in outcome.statuses.items()],
         "counts": {
-            "new_errors": sum(1 for finding in new_findings if finding.level == "error"),
-            "new_warnings": sum(1 for finding in new_findings if finding.level == "warning"),
+            "new_errors": sum(1 for finding in new_findings if finding.level == Level.ERROR),
+            "new_warnings": sum(1 for finding in new_findings if finding.level == Level.WARNING),
             "unchanged": len(judged_findings) - len(new_findings),
         },
         "out_of_scope": out_of_scope,
@@ -208,7 +207,7 @@ def _save_review(root: Path, task_id: str, subject: ReviewSubject, report: dict,
     reviews.mkdir(parents=True, exist_ok=True)
     _write_json(reviews / f"{subject.name}.sarif", report)
     _write_text(reviews / f"{subject.name}.diff", diff_text(root, subject.base_commit, subject.commit))
-    _write_text(reviews / f"{subject.name}.summary.yaml", yaml.safe_dump(summary, sort_keys=False, allow_unicode=True))
+    _write_text(reviews / f"{subject.name}.summary.yaml", dump_yaml(summary))
 
 
 def _write_json(path: Path, document: dict) -> None:

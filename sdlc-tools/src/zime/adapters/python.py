@@ -4,13 +4,13 @@ from pathlib import Path
 
 from zime.adapters.base import Check, LanguageAdapter, OutputParser, ParseOutcome, ToolRun, decode_json
 from zime.adapters.junit import JunitDialect, read_junit_report
-from zime.plan import STATIC_CHECKS, TEST_CHECKS
-from zime.sarif import Finding
+from zime.plan import CheckKind
+from zime.sarif import Finding, Level
 
 # Exit codes that mean the tool ran normally: 0 = clean, 1 = it found problems.
 _RAN_NORMALLY = (0, 1)
 PYTEST_NO_TESTS_COLLECTED = 5
-_PYRIGHT_LEVELS = {"error": "error", "warning": "warning", "information": "note"}
+_PYRIGHT_LEVELS = {"error": Level.ERROR, "warning": Level.WARNING, "information": Level.NOTE}
 _PYTEST_DIALECT = JunitDialect(lines_are_zero_based=True)
 
 
@@ -39,7 +39,7 @@ class RuffSarifParser(OutputParser):
         return Finding(
             check="",
             rule=result.get("ruleId") or "ruff",
-            level=result.get("level", "error"),
+            level=result.get("level", Level.ERROR),
             file=file,
             line=line,
             message=result.get("message", {}).get("text", ""),
@@ -65,7 +65,7 @@ class PyrightJsonParser(OutputParser):
         return Finding(
             check="",
             rule=diagnostic.get("rule") or "pyright",
-            level=_PYRIGHT_LEVELS.get(diagnostic.get("severity", "error"), "error"),
+            level=_PYRIGHT_LEVELS.get(diagnostic.get("severity", "error"), Level.ERROR),
             file=tool_run.repo_relative(file) if file else "",
             line=start["line"] + 1 if "line" in start else None,  # pyright counts lines from 0
             message=diagnostic.get("message", ""),
@@ -104,7 +104,7 @@ class PythonAdapter(LanguageAdapter):
 
     def checks(self, project_root: Path) -> list[Check]:  # noqa: ARG002 - the checks do not depend on the project
         return [
-            Check("ruff", STATIC_CHECKS, "ruff", _ruff_arguments, RuffSarifParser()),
-            Check("pyright", STATIC_CHECKS, "pyright", _pyright_arguments, PyrightJsonParser()),
-            Check("pytest", TEST_CHECKS, "pytest", _pytest_arguments, PytestReportParser()),
+            Check("ruff", CheckKind.STATIC, "ruff", _ruff_arguments, RuffSarifParser()),
+            Check("pyright", CheckKind.STATIC, "pyright", _pyright_arguments, PyrightJsonParser()),
+            Check("pytest", CheckKind.TESTS, "pytest", _pytest_arguments, PytestReportParser()),
         ]

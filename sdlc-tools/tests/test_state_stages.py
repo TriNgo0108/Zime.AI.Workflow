@@ -172,3 +172,19 @@ def test_load_refuses_ids_that_are_not_task_ids(repo, bad):
     init_task(repo, "t1", "x")
     with pytest.raises(ZimeError, match="invalid"):
         load_state(repo, bad)
+
+
+def test_state_file_stores_plain_text_not_enum_tags(repo):
+    """Enum members are written as their value, so the file stays readable and hand-editable."""
+    init_task(repo, "t1", "x")
+    text = _state_file(repo).read_text(encoding="utf-8")
+    assert "stage: intake\n" in text and "status: in-progress\n" in text
+    assert "!!python" not in text and "Stage." not in text
+
+
+def test_loaded_values_compare_equal_to_enum_members(repo):
+    from zime.state_store import Stage, TaskStatus
+
+    init_task(repo, "t1", "x")
+    loaded = load_state(repo, "t1")
+    assert loaded["stage"] == Stage.INTAKE and loaded["status"] == TaskStatus.IN_PROGRESS

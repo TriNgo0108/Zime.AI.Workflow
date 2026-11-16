@@ -8,7 +8,7 @@ import yaml
 
 from zime.adapters import REGISTRY
 from zime.config import Config
-from zime.experiences import SECTIONS, TRIGGERS
+from zime.experiences import SECTIONS, Trigger
 
 REPO = Path(__file__).parents[2]
 KIT = REPO / "sdlc-kit" / ".claude"
@@ -162,7 +162,7 @@ def test_tuning_defaults_match_the_code():
 
 def test_experiences_skill_names_triggers_and_sections():
     text = body(KIT / "skills/experiences/SKILL.md")
-    assert all(f"`{trigger}`" in text for trigger in TRIGGERS)
+    assert all(f"`{trigger}`" in text for trigger in Trigger)
     assert all(f"## {section}" in text for section in SECTIONS)
 
 
