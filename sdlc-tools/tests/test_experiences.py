@@ -218,3 +218,7 @@ def test_add_refuses_duplicate_slug(task):
         add(task, "t1", draft(task))
     refined = ENTRY.replace("Point pyright", "Always point pyright")
     assert "Always" in add(task, "t1", draft(task, refined), update=True).read_text(encoding="utf-8")
+
+
+def test_added_entry_uses_unix_line_endings(task):
+    assert b"\r" not in add(task, "t1", draft(task)).read_bytes()

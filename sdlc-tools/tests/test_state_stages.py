@@ -159,3 +159,8 @@ def test_history_records_moves(repo):
 def test_no_temp_file_left_behind(repo):
     init_task(repo, "t1", "x")
     assert [p.name for p in (repo / T).iterdir()] == ["pipeline.yaml"]
+
+
+def test_state_file_uses_unix_line_endings(repo):
+    init_task(repo, "t1", "x")
+    assert b"\r" not in _state_file(repo).read_bytes()

@@ -104,7 +104,7 @@ def save_state(root: Path, state: dict) -> None:
     ordered = {key: state[key] for key in _KEY_ORDER}
     ordered.update({k: v for k, v in state.items() if k not in ordered})
     tmp = path.with_name(STATE_FILE + ".tmp")
-    tmp.write_text(yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    tmp.write_text(yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True), encoding="utf-8", newline="\n")
     os.replace(tmp, path)
 
 

@@ -107,7 +107,7 @@ def capture_baseline(
         )
     path = task_dir(root, task_id) / BASELINE_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(build_sarif(findings, statuses), indent=2), encoding="utf-8")
+    path.write_text(json.dumps(build_sarif(findings, statuses), indent=2), encoding="utf-8", newline="\n")
     return path
 
 
@@ -194,9 +194,9 @@ def run_review(root: Path, task_id: str, target: str, cfg: Config, runner: Runne
         "sarif": f"{rel_reviews}/{name}.sarif",
         "diff": f"{rel_reviews}/{name}.diff",
     }
-    (reviews / f"{name}.sarif").write_text(json.dumps(sarif, indent=2), encoding="utf-8")
-    (reviews / f"{name}.diff").write_text(diff_text(root, base, commit), encoding="utf-8")
+    (reviews / f"{name}.sarif").write_text(json.dumps(sarif, indent=2), encoding="utf-8", newline="\n")
+    (reviews / f"{name}.diff").write_text(diff_text(root, base, commit), encoding="utf-8", newline="\n")
     (reviews / f"{name}.summary.yaml").write_text(
-        yaml.safe_dump(summary, sort_keys=False, allow_unicode=True), encoding="utf-8"
+        yaml.safe_dump(summary, sort_keys=False, allow_unicode=True), encoding="utf-8", newline="\n"
     )
     return summary

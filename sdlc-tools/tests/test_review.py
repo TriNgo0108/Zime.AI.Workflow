@@ -305,3 +305,14 @@ def test_state_untouched_by_review(ready):
     before = load_state(ready, "t1")
     run_review(ready, "t1", "1", CFG, runner=CLEAN)
     assert load_state(ready, "t1") == before
+
+
+def test_review_files_use_unix_line_endings(ready):
+    run_review(ready, "t1", "1", CFG, runner=ONE_ERROR)
+    for ext in ("sarif", "summary.yaml"):
+        assert b"\r" not in (ready / T / "reviews" / f"step-1-attempt-0.{ext}").read_bytes()
+
+
+def test_baseline_uses_unix_line_endings(repo, tools):
+    write(repo, "pyproject.toml", "")
+    assert b"\r" not in capture_baseline(repo, "t1", STEPS, CFG, runner=CLEAN).read_bytes()

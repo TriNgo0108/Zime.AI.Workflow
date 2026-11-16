@@ -90,3 +90,70 @@ def test_review_skill_explains_every_status():
     text = body(KIT / "skills/review/SKILL.md")
     for word in ("blocking", "tool-missing", "timeout", "not-configured", "tool-failure", "out_of_scope", "truncated"):
         assert word in text
+
+
+# --- orchestrator, experiences, TUNING ---------------------------------------
+
+def test_skill_names():
+    assert fm(KIT / "skills/sdlc-orchestrator/SKILL.md")["name"] == "sdlc-orchestrator"
+    assert fm(KIT / "skills/experiences/SKILL.md")["name"] == "experiences"
+
+
+def test_orchestrator_names_every_agent_and_command():
+    text = body(KIT / "skills/sdlc-orchestrator/SKILL.md")
+    for word in [
+        "researcher", "planner", "implementer", "reviewer",
+        "zime resume", "zime next", "zime init", "zime stage done", "zime plan check", "zime plan approve",
+        "zime step start", "zime step submit", "zime step verdict", "zime step add",
+        "zime final start", "zime final verdict", "zime unblock",
+        "no experience match",
+        "Follow your agent instructions for method; this dispatch supplies inputs only.",
+    ]:
+        assert word in text, word
+
+
+def test_orchestrator_commands_exist_in_the_cli():
+    import re
+
+    from zime.cli import build_parser
+
+    text = body(KIT / "skills/sdlc-orchestrator/SKILL.md") + body(KIT / "skills/experiences/SKILL.md")
+    parser = build_parser()
+    seen = set(re.findall(r"zime ((?:stage done|plan \w+|step \w+|final \w+|exp \w+|\w+))", text))
+    assert seen
+    for command in seen:
+        words = command.split()
+        choices = parser._subparsers._group_actions[0].choices
+        assert words[0] in choices, command
+        if len(words) > 1:
+            nested = choices[words[0]]._subparsers._group_actions[0].choices
+            assert words[1] in nested, command
+
+
+def test_tuning_lists_every_config_key():
+    text = (REPO / "TUNING.md").read_text(encoding="utf-8")
+    for field in dataclasses.fields(Config):
+        assert f"`{field.name}`" in text, field.name
+
+
+def test_tuning_defaults_match_the_code():
+    text = (REPO / "TUNING.md").read_text(encoding="utf-8")
+    example = yaml.safe_load(text.split("```yaml\n", 1)[1].split("```", 1)[0])
+    defaults = Config()
+    for key, value in example.items():
+        if key != "commands":
+            assert getattr(defaults, key) == value, key
+
+
+def test_experiences_skill_names_triggers_and_sections():
+    text = body(KIT / "skills/experiences/SKILL.md")
+    assert all(f"`{trigger}`" in text for trigger in TRIGGERS)
+    assert all(f"## {section}" in text for section in SECTIONS)
+
+
+def test_experiences_skill_example_is_a_valid_entry():
+    from zime.experiences import parse_experience
+
+    text = body(KIT / "skills/experiences/SKILL.md")
+    example = text.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+    assert parse_experience(example).slug == "pyright-needs-venv-activated"

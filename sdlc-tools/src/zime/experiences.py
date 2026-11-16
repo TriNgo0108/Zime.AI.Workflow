@@ -209,5 +209,5 @@ def add(root: Path, task_id: str, source: Path, update: bool = False) -> Path:
             f"{EXPERIENCES_DIR}/{entry.slug}.md already exists; refine it with --update or choose another slug"
         )
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
+    target.write_text(text, encoding="utf-8", newline="\n")
     return target
