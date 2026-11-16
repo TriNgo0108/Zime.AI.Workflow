@@ -164,3 +164,10 @@ def test_no_temp_file_left_behind(repo):
 def test_state_file_uses_unix_line_endings(repo):
     init_task(repo, "t1", "x")
     assert b"\r" not in _state_file(repo).read_bytes()
+
+
+@pytest.mark.parametrize("bad", ["../t1", "..", "a/b", "T1"])
+def test_load_refuses_ids_that_are_not_task_ids(repo, bad):
+    init_task(repo, "t1", "x")
+    with pytest.raises(ZimeError, match="invalid"):
+        load_state(repo, bad)

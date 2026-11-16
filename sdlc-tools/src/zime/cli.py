@@ -11,7 +11,7 @@ from . import experiences, state
 from .adapters.base import default_runner
 from .config import load_config
 from .errors import ZimeError
-from .gitutil import head_commit, repo_root
+from .gitutil import head_commit, is_dirty, repo_root
 from .plan import parse_plan, validate_plan
 from .review import capture_baseline, run_review
 
@@ -97,6 +97,11 @@ def cmd_plan_approve(args) -> int:
         raise ZimeError(
             f"only a plan in status awaiting-approval can be approved; task is at {st['stage']}/{st['status']}"
         )
+    # The baseline and the starting commit must describe the same code, so
+    # nothing outside the task folders may be uncommitted at approval.
+    dirty = is_dirty(root, (f"{state.TASKS_DIR}/",))
+    if dirty:
+        raise ZimeError("commit or stash these changes before approving the plan: " + ", ".join(dirty))
     plan_text = _read(root, args.id, "plan.md")
     problems = validate_plan(plan_text, _read(root, args.id, "ticket.md"))
     if problems:

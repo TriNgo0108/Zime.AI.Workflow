@@ -112,3 +112,14 @@ def test_bad_verdict_is_a_usage_error(repo, zime):
     with pytest.raises(SystemExit) as exc:
         zime(repo, "step", "verdict", "t1", "1", "maybe")
     assert exc.value.code == 2
+
+
+def test_plan_approve_refuses_uncommitted_source_changes(repo, zime, tools, monkeypatch):
+    write(repo, "pyproject.toml", "")
+    commit(repo, "project")
+    awaiting(repo)
+    write(repo, "src/stray.py", "x = 1\n")
+    monkeypatch.setattr("zime.cli.default_runner", make_runner())
+    code, _, err = zime(repo, "plan", "approve", "t1")
+    assert code == 1 and "src/stray.py" in err
+    assert load_state(repo, "t1")["status"] == "awaiting-approval"

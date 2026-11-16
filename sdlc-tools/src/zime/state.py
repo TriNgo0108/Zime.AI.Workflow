@@ -44,6 +44,9 @@ def _state_path(root: Path, task_id: str) -> Path:
 
 
 def load_state(root: Path, task_id: str) -> dict:
+    if not _ID.match(task_id):
+        # Also keeps a crafted id such as "../x" from reaching outside docs/tasks/.
+        raise ZimeError(f"task id '{task_id}' is invalid: use lowercase letters, digits and hyphens")
     path = _state_path(root, task_id)
     if not path.exists():
         raise ZimeError(f"no task '{task_id}' (expected {TASKS_DIR}/{task_id}/{STATE_FILE})")
