@@ -1,10 +1,10 @@
 import pytest
+
 from conftest import write
 from helpers import T, at_intake, fake_review
-
 from zime.errors import ZimeError
-from zime.experiences import add, parse_experience, render_match, search
-from zime.state import load_state, log, save_state
+from zime.experiences import ExperienceQuery, add, parse_experience, render_match, search
+from zime.state_store import load_state, record_event, save_state
 
 ENTRY = """---
 slug: pyright-needs-venv
@@ -36,7 +36,7 @@ Pyright reports many missing imports at once.
 def entry(**changes) -> str:
     text = ENTRY
     for key, value in changes.items():
-        line = next(l for l in ENTRY.splitlines() if l.startswith(f"{key}:"))
+        line = next(entry_line for entry_line in ENTRY.splitlines() if entry_line.startswith(f"{key}:"))
         text = text.replace(line, f"{key}: {value}")
     return text
 
@@ -47,11 +47,13 @@ def store(repo, text):
 
 
 def find(repo, stages=("review",), languages=(), tools=(), paths=(), rules=(), keywords=(), limit=3):
-    got, skipped = search(repo, list(stages), list(languages), list(tools), list(paths), list(rules), list(keywords), limit)
-    return [e.slug for e in got], skipped
+    query = ExperienceQuery(tuple(stages), tuple(languages), tuple(tools), tuple(paths), tuple(rules), tuple(keywords))
+    result = search(repo, query, limit)
+    return [experience.slug for experience in result.matches], result.malformed_files
 
 
 # --- format -----------------------------------------------------------------
+
 
 def test_parse_valid():
     e = parse_experience(ENTRY)
@@ -87,6 +89,7 @@ def test_render_match_has_lesson_only():
 
 # --- search -----------------------------------------------------------------
 
+
 def test_search_with_no_folder(repo):
     assert find(repo, languages=["python"]) == ([], [])
 
@@ -121,7 +124,9 @@ def test_search_path_outside_glob_does_not_match(repo):
 def test_search_ranks_rule_over_language_and_caps(repo):
     store(repo, ENTRY)
     store(repo, entry(slug="aaa-general-python", rules="[]", tools="[]", paths="[]", keywords="[]"))
-    store(repo, entry(slug="bbb-general-python", rules="[]", tools="[]", paths="[]", keywords="[]", created="2026-12-01"))
+    store(
+        repo, entry(slug="bbb-general-python", rules="[]", tools="[]", paths="[]", keywords="[]", created="2026-12-01")
+    )
     got = find(repo, languages=["python"], rules=["reportMissingImports"], limit=2)[0]
     assert got == ["pyright-needs-venv", "bbb-general-python"]  # best score, then newest
 
@@ -138,6 +143,7 @@ def test_search_skips_malformed(repo):
 
 
 # --- add --------------------------------------------------------------------
+
 
 @pytest.fixture
 def task(repo):
@@ -201,7 +207,7 @@ def test_add_repeated_failure_needs_blocked_event(task):
 
 def test_add_repeated_failure_with_blocked_event(task):
     state = load_state(task, "t1")
-    log(state, "step 1: blocked (fix cap 3)")
+    record_event(state, "step 1: blocked (fix cap 3)")
     save_state(task, state)
     assert add(task, "t1", draft(task, entry(trigger="repeated-failure"))).exists()
 

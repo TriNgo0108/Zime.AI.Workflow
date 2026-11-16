@@ -1,10 +1,10 @@
 import asyncio
 
 import yaml
-from conftest import commit, write
-from fakes import make_runner, tools  # noqa: F401  (tools is a fixture)
-from helpers import implementing
 
+from conftest import commit, write
+from fakes import make_runner
+from helpers import implementing
 from zime import server
 from zime.state import step_start, step_submit
 
@@ -24,7 +24,7 @@ def test_review_returns_yaml_summary(repo, tools, monkeypatch):
     commit(repo, "step 1")
     step_submit(repo, "t1", 1)
     monkeypatch.chdir(repo)
-    monkeypatch.setattr("zime.server.default_runner", make_runner())
+    monkeypatch.setattr("zime.server.run_subprocess", make_runner())
     out = yaml.safe_load(server.review("t1", "1"))
     assert out["name"] == "step-1-attempt-0" and out["blocking"] == 0 and out["languages"] == ["python"]
 

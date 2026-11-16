@@ -1,4 +1,5 @@
 import pytest
+
 from conftest import commit, write
 from helpers import (
     T,
@@ -12,24 +13,12 @@ from helpers import (
     pass_step,
     submit_step,
 )
-
 from zime.config import Config
 from zime.errors import ZimeError
 from zime.gitutil import head_commit
-from zime.state import (
-    final_start,
-    final_verdict,
-    init_task,
-    load_state,
-    next_action,
-    review_name,
-    step_add,
-    step_start,
-    step_submit,
-    step_verdict,
-    unblock,
-    unfinished,
-)
+from zime.next_action import next_action
+from zime.state import final_start, final_verdict, init_task, step_add, step_start, step_submit, step_verdict, unblock
+from zime.state_store import load_state, review_name, unfinished_tasks
 
 CFG = Config()
 
@@ -39,6 +28,7 @@ def step(state, n):
 
 
 # --- start / submit ---------------------------------------------------------
+
 
 def test_start_requires_earlier_steps_passed(repo):
     implementing(repo)
@@ -88,6 +78,7 @@ def test_submit_refuses_pending_step(repo):
 
 
 # --- verdicts ---------------------------------------------------------------
+
 
 def test_approve_requires_review_run(repo):
     in_review(repo)
@@ -196,6 +187,7 @@ def test_unblock_requires_blocked(repo):
 
 # --- final review -----------------------------------------------------------
 
+
 def test_final_start_requires_all_passed(repo):
     implementing(repo)
     with pytest.raises(ZimeError, match="review-pass"):
@@ -275,6 +267,7 @@ def test_step_add_validates_input(repo):
 
 # --- next action / resume ---------------------------------------------------
 
+
 def _step_pending(repo):
     return implementing(repo)
 
@@ -334,14 +327,14 @@ def test_unfinished_reports_broken_file(repo):
     init_task(repo, "t1", "x")
     init_task(repo, "t2", "x")
     (repo / "docs/tasks/t2/pipeline.yaml").write_text("a: [", encoding="utf-8")
-    out = unfinished(repo)
+    out = unfinished_tasks(repo)
     assert out[0]["id"] == "t1" and out[1]["id"] == "t2" and "error" in out[1]
 
 
 def test_unfinished_skips_done_and_handles_no_folder(repo):
-    assert unfinished(repo) == []
+    assert unfinished_tasks(repo) == []
     _done(repo)
-    assert unfinished(repo) == []
+    assert unfinished_tasks(repo) == []
 
 
 def test_head_helper_matches(repo):

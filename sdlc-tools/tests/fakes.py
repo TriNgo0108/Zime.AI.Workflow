@@ -1,11 +1,12 @@
 """A fake tool runner: canned ruff / pyright / pytest output, no real tools."""
+
 import json
 import subprocess
 from pathlib import Path
 
-import pytest
-
-CLEAN_JUNIT = '<testsuites><testsuite name="pytest" tests="1"><testcase classname="t" name="ok"/></testsuite></testsuites>'
+CLEAN_JUNIT = (
+    '<testsuites><testsuite name="pytest" tests="1"><testcase classname="t" name="ok"/></testsuite></testsuites>'
+)
 
 
 def ruff_out(*findings):
@@ -25,7 +26,13 @@ def pyright_out(*findings):
     return json.dumps(
         {
             "generalDiagnostics": [
-                {"file": file, "severity": severity, "message": message, "rule": rule, "range": {"start": {"line": line - 1}}}
+                {
+                    "file": file,
+                    "severity": severity,
+                    "message": message,
+                    "rule": rule,
+                    "range": {"start": {"line": line - 1}},
+                }
                 for rule, severity, file, line, message in findings
             ]
         }
@@ -51,13 +58,3 @@ def make_runner(ruff=None, pyright=None, junit=CLEAN_JUNIT, calls=None):
         raise AssertionError(f"unexpected tool {tool}")
 
     return runner
-
-
-@pytest.fixture
-def tools(monkeypatch):
-    """Pretend every tool is installed, except the names added to the returned set."""
-    missing: set[str] = set()
-    monkeypatch.setattr(
-        "zime.adapters.base.resolve_executable", lambda name, root: None if name in missing else name
-    )
-    return missing

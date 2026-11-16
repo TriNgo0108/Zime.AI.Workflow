@@ -1,129 +1,67 @@
-"""The pipeline state file and every legal move on it.
+"""Every legal move on a task's state.
 
-`docs/tasks/<id>/pipeline.yaml` is the only place task state lives. Nothing
-else writes it: each function here loads the file, checks the move is legal,
-and saves it atomically.
+Each function loads the state file, checks that the move is allowed, applies
+it and saves. A move that is not allowed is refused with a `ZimeError` that
+says what is missing; nothing else in the package changes task state.
 """
-from __future__ import annotations
 
-import os
-import re
-from datetime import date, datetime, timezone
+from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 import yaml
 
-from .config import Config
-from .errors import ZimeError
-from .gitutil import git, head_commit, is_dirty
-from .plan import CHECK_KINDS, PlanStep, parse_ticket_acs, validate_plan
-
-STAGES = ("intake", "research", "plan", "implement", "final-review", "done")
-TASK_STATUSES = ("in-progress", "awaiting-approval", "blocked", "done")
-STEP_STATUSES = ("pending", "in-progress", "review", "review-pass", "fixing", "blocked")
-FINAL_STATUSES = ("pending", "review", "needs-fix", "approved")
-VERDICTS = ("approve", "needs-fix")
-
-TASKS_DIR = "docs/tasks"
-STATE_FILE = "pipeline.yaml"
-_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-_KEY_ORDER = (
-    "id", "title", "created", "branch", "base_commit", "stage", "status",
-    "blocked_reason", "stages", "steps", "final_review", "history",
+from zime.config import Config
+from zime.errors import ZimeError
+from zime.gitutil import current_branch, head_commit, is_dirty
+from zime.plan import CHECK_KINDS, STATIC_CHECKS, PlanStep, parse_ticket_acs, validate_plan
+from zime.state_store import (
+    FINAL_TARGET,
+    TASKS_DIR,
+    find_step,
+    is_valid_task_id,
+    load_state,
+    record_event,
+    review_name,
+    save_state,
+    state_path,
+    task_dir,
 )
 
+APPROVE = "approve"
+NEEDS_FIX = "needs-fix"
+VERDICTS = (APPROVE, NEEDS_FIX)
 
-# --- file -------------------------------------------------------------------
+TICKET_FILE = "ticket.md"
+RESEARCH_FILE = "research.md"
+PLAN_FILE = "plan.md"
 
-def task_dir(root: Path, task_id: str) -> Path:
-    return root / "docs" / "tasks" / task_id
-
-
-def _state_path(root: Path, task_id: str) -> Path:
-    return task_dir(root, task_id) / STATE_FILE
-
-
-def load_state(root: Path, task_id: str) -> dict:
-    if not _ID.match(task_id):
-        # Also keeps a crafted id such as "../x" from reaching outside docs/tasks/.
-        raise ZimeError(f"task id '{task_id}' is invalid: use lowercase letters, digits and hyphens")
-    path = _state_path(root, task_id)
-    if not path.exists():
-        raise ZimeError(f"no task '{task_id}' (expected {TASKS_DIR}/{task_id}/{STATE_FILE})")
-    where = f"{TASKS_DIR}/{task_id}/{STATE_FILE}"
-    try:
-        state = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise ZimeError(f"{where} is not valid YAML: {exc}") from exc
-    problem = _shape_problem(state)
-    if problem:
-        raise ZimeError(f"{where} is malformed: {problem}")
-    return state
+__all__ = [
+    "APPROVE",
+    "NEEDS_FIX",
+    "VERDICTS",
+    "approve_plan",
+    "final_start",
+    "final_verdict",
+    "init_task",
+    "stage_done",
+    "step_add",
+    "step_start",
+    "step_submit",
+    "step_verdict",
+    "unblock",
+]
 
 
-def _shape_problem(state: object) -> str | None:
-    if not isinstance(state, dict):
-        return "the file must be a mapping"
-    for key in _KEY_ORDER:
-        if key not in state:
-            return f"missing key '{key}'"
-    if state["stage"] not in STAGES:
-        return f"stage '{state['stage']}' is not one of {', '.join(STAGES)}"
-    if state["status"] not in TASK_STATUSES:
-        return f"status '{state['status']}' is not one of {', '.join(TASK_STATUSES)}"
-    if not isinstance(state["stages"], dict):
-        return "'stages' must be a mapping"
-    if not isinstance(state["steps"], list):
-        return "'steps' must be a list"
-    for i, step in enumerate(state["steps"], 1):
-        if not isinstance(step, dict):
-            return f"step {i} must be a mapping"
-        for key in ("id", "name", "scope", "checks", "status", "fix_attempts", "review_count", "commit"):
-            if key not in step:
-                return f"step {i} is missing key '{key}'"
-        if step["status"] not in STEP_STATUSES:
-            return f"step {step['id']} status '{step['status']}' is not one of {', '.join(STEP_STATUSES)}"
-        if not isinstance(step["scope"], list):
-            return f"step {step['id']} scope must be a list"
-        for key in ("id", "fix_attempts", "review_count"):
-            if not isinstance(step[key], int) or isinstance(step[key], bool):
-                return f"step {i} '{key}' must be a whole number"
-    final = state["final_review"]
-    if not isinstance(final, dict):
-        return "'final_review' must be a mapping"
-    for key in ("status", "rounds", "review_count", "commit"):
-        if key not in final:
-            return f"final_review is missing key '{key}'"
-    if final["status"] not in FINAL_STATUSES:
-        return f"final_review status '{final['status']}' is not one of {', '.join(FINAL_STATUSES)}"
-    if not isinstance(state["history"], list):
-        return "'history' must be a list"
-    return None
+# --- intake through approval --------------------------------------------------
 
-
-def save_state(root: Path, state: dict) -> None:
-    path = _state_path(root, state["id"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    ordered = {key: state[key] for key in _KEY_ORDER}
-    ordered.update({k: v for k, v in state.items() if k not in ordered})
-    tmp = path.with_name(STATE_FILE + ".tmp")
-    tmp.write_text(yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True), encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
-
-
-def log(state: dict, event: str) -> None:
-    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    state["history"].append({"at": at, "event": event})
-
-
-# --- intake through approval ------------------------------------------------
 
 def init_task(root: Path, task_id: str, title: str) -> dict:
-    if not _ID.match(task_id):
+    if not is_valid_task_id(task_id):
         raise ZimeError(f"task id '{task_id}' is invalid: use lowercase letters, digits and hyphens")
-    if _state_path(root, task_id).exists():
+    if state_path(root, task_id).exists():
         raise ZimeError(f"task '{task_id}' already exists")
-    state = {
+    task_state = {
         "id": task_id,
         "title": title,
         "created": date.today().isoformat(),
@@ -133,82 +71,359 @@ def init_task(root: Path, task_id: str, title: str) -> dict:
         "status": "in-progress",
         "blocked_reason": None,
         "stages": {
-            "intake": {"status": "in-progress", "output": "ticket.md"},
-            "research": {"status": "pending", "output": "research.md"},
-            "plan": {"status": "pending", "output": "plan.md", "approved": None},
+            "intake": {"status": "in-progress", "output": TICKET_FILE},
+            "research": {"status": "pending", "output": RESEARCH_FILE},
+            "plan": {"status": "pending", "output": PLAN_FILE, "approved": None},
         },
         "steps": [],
         "final_review": {"status": "pending", "rounds": 0, "review_count": 0, "commit": None},
         "history": [],
     }
-    log(state, "task created")
-    save_state(root, state)
-    return state
-
-
-def _read_task_file(root: Path, task_id: str, name: str) -> str:
-    path = task_dir(root, task_id) / name
-    if not path.exists():
-        raise ZimeError(f"{TASKS_DIR}/{task_id}/{name} does not exist yet")
-    return path.read_text(encoding="utf-8")
-
-
-def _require_active(state: dict) -> None:
-    if state["status"] == "blocked":
-        raise ZimeError(
-            f"task '{state['id']}' is blocked: {state['blocked_reason']}; "
-            f"after the human decides, run: zime unblock {state['id']}"
-        )
-    if state["status"] == "done":
-        raise ZimeError(f"task '{state['id']}' is done")
+    record_event(task_state, "task created")
+    save_state(root, task_state)
+    return task_state
 
 
 def stage_done(root: Path, task_id: str, stage: str) -> dict:
-    state = load_state(root, task_id)
-    _require_active(state)
-    if stage not in ("intake", "research", "plan"):
+    """Finish intake, research or plan, once that stage's output is in place."""
+    task_state = load_state(root, task_id)
+    _require_active(task_state)
+    close_stage = _STAGE_CLOSERS.get(stage)
+    if close_stage is None:
         raise ZimeError(
             f"'{stage}' is not closed with 'stage done'; use it for intake, research or plan "
             f"(implement and final-review move through step and final commands)"
         )
-    if state["stage"] != stage:
-        raise ZimeError(f"cannot finish {stage}: current stage is {state['stage']}")
+    if task_state["stage"] != stage:
+        raise ZimeError(f"cannot finish {stage}: current stage is {task_state['stage']}")
+    close_stage(root, task_state)
+    save_state(root, task_state)
+    return task_state
 
-    if stage == "intake":
-        if not parse_ticket_acs(_read_task_file(root, task_id, "ticket.md")):
-            raise ZimeError("ticket.md has no acceptance criteria; add lines like '- AC-1: ...'")
-        _advance(state, "intake", "research")
-    elif stage == "research":
-        _read_task_file(root, task_id, "research.md")
-        touched = is_dirty(root, (f"{TASKS_DIR}/{task_id}/",))
-        if touched:
-            raise ZimeError(
-                "research must not change the repository outside the task folder; changed: "
-                + ", ".join(touched)
-            )
-        state["branch"] = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
-        _advance(state, "research", "plan")
-    else:
-        if state["status"] == "awaiting-approval":
-            raise ZimeError(f"the plan is already awaiting approval; run: zime plan approve {task_id}")
-        problems = validate_plan(
-            _read_task_file(root, task_id, "plan.md"), _read_task_file(root, task_id, "ticket.md")
+
+def _close_intake(root: Path, task_state: dict) -> None:
+    if not parse_ticket_acs(_read_task_file(root, task_state["id"], TICKET_FILE)):
+        raise ZimeError(f"{TICKET_FILE} has no acceptance criteria; add lines like '- AC-1: ...'")
+    _advance_stage(task_state, finished="intake", following="research")
+
+
+def _close_research(root: Path, task_state: dict) -> None:
+    task_id = task_state["id"]
+    _read_task_file(root, task_id, RESEARCH_FILE)
+    changed_outside_task = is_dirty(root, (f"{TASKS_DIR}/{task_id}/",))
+    if changed_outside_task:
+        raise ZimeError(
+            "research must not change the repository outside the task folder; changed: "
+            + ", ".join(changed_outside_task)
         )
-        if problems:
-            raise ZimeError("plan.md is not ready:\n  - " + "\n  - ".join(problems))
-        state["stages"]["plan"]["status"] = "done"
-        state["status"] = "awaiting-approval"
-        log(state, "stage: plan -> awaiting approval")
-    save_state(root, state)
-    return state
+    task_state["branch"] = current_branch(root)
+    _advance_stage(task_state, finished="research", following="plan")
 
 
-def _advance(state: dict, done: str, new: str) -> None:
-    state["stages"][done]["status"] = "done"
-    if new in state["stages"]:
-        state["stages"][new]["status"] = "in-progress"
-    state["stage"] = new
-    log(state, f"stage: {done} -> {new}")
+def _close_plan(root: Path, task_state: dict) -> None:
+    task_id = task_state["id"]
+    if task_state["status"] == "awaiting-approval":
+        raise ZimeError(f"the plan is already awaiting approval; run: zime plan approve {task_id}")
+    problems = validate_plan(_read_task_file(root, task_id, PLAN_FILE), _read_task_file(root, task_id, TICKET_FILE))
+    if problems:
+        raise ZimeError(f"{PLAN_FILE} is not ready:\n  - " + "\n  - ".join(problems))
+    task_state["stages"]["plan"]["status"] = "done"
+    task_state["status"] = "awaiting-approval"
+    record_event(task_state, "stage: plan -> awaiting approval")
+
+
+# One closer per stage that ends with `zime stage done`.
+_STAGE_CLOSERS: dict[str, Callable[[Path, dict], None]] = {
+    "intake": _close_intake,
+    "research": _close_research,
+    "plan": _close_plan,
+}
+
+
+def approve_plan(root: Path, task_id: str, base_commit: str, steps: list[PlanStep]) -> dict:
+    task_state = load_state(root, task_id)
+    if task_state["stage"] != "plan" or task_state["status"] != "awaiting-approval":
+        raise ZimeError(
+            f"only a plan in status awaiting-approval can be approved; "
+            f"task is at {task_state['stage']}/{task_state['status']}"
+        )
+    task_state["stages"]["plan"]["approved"] = date.today().isoformat()
+    task_state["base_commit"] = base_commit
+    task_state["steps"] = [_new_step(step.id, step.name, step.scope, step.checks, step.covers) for step in steps]
+    task_state["stage"] = "implement"
+    task_state["status"] = "in-progress"
+    record_event(task_state, "plan approved; stage: plan -> implement")
+    save_state(root, task_state)
+    return task_state
+
+
+# --- steps --------------------------------------------------------------------
+
+
+def step_start(root: Path, task_id: str, step_id: int) -> dict:
+    task_state = load_state(root, task_id)
+    _require_stage(task_state, "implement", f"start step {step_id}")
+    step = find_step(task_state, step_id)
+    if step["status"] != "pending":
+        raise ZimeError(f"step {step_id} is {step['status']}, not pending")
+    for earlier_step in _steps_before(task_state, step_id):
+        if earlier_step["status"] != "review-pass":
+            raise ZimeError(
+                f"step {earlier_step['id']} is {earlier_step['status']}; "
+                f"it must be review-pass before step {step_id} starts"
+            )
+    step["status"] = "in-progress"
+    record_event(task_state, f"step {step_id}: pending -> in-progress")
+    save_state(root, task_state)
+    return task_state
+
+
+def step_submit(root: Path, task_id: str, step_id: int) -> dict:
+    """Hand the current commit to review."""
+    task_state = load_state(root, task_id)
+    _require_stage(task_state, "implement", f"submit step {step_id}")
+    step = find_step(task_state, step_id)
+    if step["status"] not in ("in-progress", "fixing"):
+        raise ZimeError(f"step {step_id} is {step['status']}; only an in-progress or fixing step can be submitted")
+    _require_committed(root)
+    previous_status = step["status"]
+    step["commit"] = head_commit(root)
+    step["review_count"] += 1
+    step["status"] = "review"
+    record_event(task_state, f"step {step_id}: {previous_status} -> review ({step['commit'][:7]})")
+    save_state(root, task_state)
+    return task_state
+
+
+def step_verdict(root: Path, task_id: str, step_id: int, verdict: str, config: Config) -> dict:
+    """Record the reviewer's verdict. Approval needs a clean review of the submitted commit."""
+    _require_known_verdict(verdict)
+    task_state = load_state(root, task_id)
+    _require_stage(task_state, "implement", f"record a verdict for step {step_id}")
+    step = find_step(task_state, step_id)
+    if step["status"] != "review":
+        raise ZimeError(f"step {step_id} is {step['status']}, not in review")
+    current_review = review_name(task_state, str(step_id))
+    _require_verdict_file(root, task_id, current_review)
+
+    if verdict == APPROVE:
+        _require_clean_review(root, task_id, current_review, step["commit"])
+        step["status"] = "review-pass"
+        record_event(task_state, f"step {step_id}: review -> review-pass")
+    elif step["fix_attempts"] >= config.max_fix_attempts:
+        step["status"] = "blocked"
+        _block_task(
+            task_state,
+            reason=f"step {step_id} still fails review after {step['fix_attempts']} fix attempts "
+            f"(see reviews/{current_review}.md)",
+            event=f"step {step_id}: blocked (fix cap {config.max_fix_attempts})",
+        )
+    else:
+        step["fix_attempts"] += 1
+        step["status"] = "fixing"
+        record_event(task_state, f"step {step_id}: review -> fixing (attempt {step['fix_attempts']})")
+    save_state(root, task_state)
+    return task_state
+
+
+def step_add(root: Path, task_id: str, name: str, scope: list[str], checks: list[str]) -> dict:
+    """Add a fix step after the final review said needs-fix."""
+    task_state = load_state(root, task_id)
+    _require_active(task_state)
+    if task_state["final_review"]["status"] != NEEDS_FIX:
+        raise ZimeError("steps can only be added when the final review said needs-fix")
+    if not name.strip():
+        raise ZimeError("the step needs a name")
+    if not scope:
+        raise ZimeError("the step needs a scope: list the files it may change")
+    if STATIC_CHECKS not in checks or any(check not in CHECK_KINDS for check in checks):
+        raise ZimeError(f"checks must include '{STATIC_CHECKS}' and use only {list(CHECK_KINDS)}, got {checks}")
+
+    new_step_id = max((step["id"] for step in task_state["steps"]), default=0) + 1
+    task_state["steps"].append(_new_step(new_step_id, name.strip(), scope, checks, covers=[]))
+    task_state["stage"] = "implement"
+    task_state["final_review"]["status"] = "pending"
+    record_event(
+        task_state, f"step {new_step_id} added after final review round {task_state['final_review']['rounds']}"
+    )
+    save_state(root, task_state)
+    return task_state
+
+
+# --- final review -------------------------------------------------------------
+
+
+def final_start(root: Path, task_id: str) -> dict:
+    task_state = load_state(root, task_id)
+    _require_stage(task_state, "implement", "start the final review")
+    unpassed_steps = [step for step in task_state["steps"] if step["status"] != "review-pass"]
+    if unpassed_steps or not task_state["steps"]:
+        detail = ", ".join(f"step {step['id']} is {step['status']}" for step in unpassed_steps) or "there are no steps"
+        raise ZimeError(f"every step must be review-pass before the final review; {detail}")
+    _require_committed(root)
+
+    final_review = task_state["final_review"]
+    final_review["commit"] = head_commit(root)
+    final_review["review_count"] += 1
+    final_review["status"] = "review"
+    task_state["stage"] = "final-review"
+    record_event(task_state, f"stage: implement -> final-review ({final_review['commit'][:7]})")
+    save_state(root, task_state)
+    return task_state
+
+
+def final_verdict(root: Path, task_id: str, verdict: str, config: Config) -> dict:
+    _require_known_verdict(verdict)
+    task_state = load_state(root, task_id)
+    _require_stage(task_state, "final-review", "record the final verdict")
+    final_review = task_state["final_review"]
+    if final_review["status"] != "review":
+        raise ZimeError(f"the final review is {final_review['status']}, not in review")
+    current_review = review_name(task_state, FINAL_TARGET)
+    _require_verdict_file(root, task_id, current_review)
+
+    if verdict == APPROVE:
+        _require_clean_review(root, task_id, current_review, final_review["commit"])
+        final_review["status"] = "approved"
+        task_state["stage"] = "done"
+        task_state["status"] = "done"
+        record_event(task_state, "final review approved; task done")
+    elif final_review["rounds"] >= config.max_final_rounds:
+        _block_task(
+            task_state,
+            reason=f"the final review still fails after {final_review['rounds']} fix rounds "
+            f"(see reviews/{current_review}.md)",
+            event=f"final review: blocked (round cap {config.max_final_rounds})",
+        )
+    else:
+        final_review["rounds"] += 1
+        final_review["status"] = NEEDS_FIX
+        record_event(task_state, f"final review: needs-fix (round {final_review['rounds']})")
+    save_state(root, task_state)
+    return task_state
+
+
+def unblock(root: Path, task_id: str, reset_attempts: bool) -> dict:
+    """Continue a blocked task after the human decided how to proceed."""
+    task_state = load_state(root, task_id)
+    if task_state["status"] != "blocked":
+        raise ZimeError(f"task '{task_id}' is not blocked")
+
+    blocked_steps = [step for step in task_state["steps"] if step["status"] == "blocked"]
+    for step in blocked_steps:
+        step["status"] = "fixing"
+        if reset_attempts:
+            step["fix_attempts"] = 0
+    if blocked_steps:
+        resumed = ", ".join(f"step {step['id']} -> fixing" for step in blocked_steps)
+    else:
+        task_state["final_review"]["status"] = NEEDS_FIX
+        if reset_attempts:
+            task_state["final_review"]["rounds"] = 0
+        resumed = "final review -> needs-fix"
+
+    task_state["status"] = "in-progress"
+    task_state["blocked_reason"] = None
+    record_event(task_state, f"unblocked: {resumed}" + (" (counter reset)" if reset_attempts else ""))
+    save_state(root, task_state)
+    return task_state
+
+
+# --- shared guards and helpers ------------------------------------------------
+
+
+def _read_task_file(root: Path, task_id: str, file_name: str) -> str:
+    path = task_dir(root, task_id) / file_name
+    if not path.exists():
+        raise ZimeError(f"{TASKS_DIR}/{task_id}/{file_name} does not exist yet")
+    return path.read_text(encoding="utf-8")
+
+
+def _require_active(task_state: dict) -> None:
+    task_id = task_state["id"]
+    if task_state["status"] == "blocked":
+        raise ZimeError(
+            f"task '{task_id}' is blocked: {task_state['blocked_reason']}; "
+            f"after the human decides, run: zime unblock {task_id}"
+        )
+    if task_state["status"] == "done":
+        raise ZimeError(f"task '{task_id}' is done")
+
+
+def _require_stage(task_state: dict, stage: str, action: str) -> None:
+    _require_active(task_state)
+    if task_state["stage"] != stage:
+        raise ZimeError(f"cannot {action}: task is in stage {task_state['stage']}, not {stage}")
+
+
+def _require_committed(root: Path) -> None:
+    uncommitted = is_dirty(root, (f"{TASKS_DIR}/",))
+    if uncommitted:
+        raise ZimeError("commit first; uncommitted changes: " + ", ".join(uncommitted))
+
+
+def _require_known_verdict(verdict: str) -> None:
+    if verdict not in VERDICTS:
+        raise ZimeError(f"verdict must be '{APPROVE}' or '{NEEDS_FIX}', got '{verdict}'")
+
+
+def _require_verdict_file(root: Path, task_id: str, review: str) -> None:
+    if not (task_dir(root, task_id) / "reviews" / f"{review}.md").exists():
+        raise ZimeError(f"save the reviewer's verdict to {TASKS_DIR}/{task_id}/reviews/{review}.md before recording it")
+
+
+def _require_clean_review(root: Path, task_id: str, review: str, submitted_commit: str) -> None:
+    """Approval is only possible when the review tool ran on this commit and found nothing blocking."""
+    problem = _find_approval_obstacle(root, task_id, review, submitted_commit)
+    if problem:
+        raise ZimeError(f"cannot approve: {problem}")
+
+
+def _find_approval_obstacle(root: Path, task_id: str, review: str, submitted_commit: str) -> str | None:
+    summary_file = f"{review}.summary.yaml"
+    summary_path = task_dir(root, task_id) / "reviews" / summary_file
+    if not summary_path.exists():
+        return (
+            f"no review run found ({TASKS_DIR}/{task_id}/reviews/{summary_file}); "
+            f"the reviewer must call the review tool first"
+        )
+    try:
+        summary = yaml.safe_load(summary_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        return f"review summary {summary_file} is not valid YAML: {error}"
+    if not isinstance(summary, dict) or "commit" not in summary or "blocking" not in summary:
+        return f"review summary {summary_file} is incomplete"
+    if summary["commit"] != submitted_commit:
+        return (
+            f"the review ran on commit {str(summary['commit'])[:7]} "
+            f"but the submitted commit is {submitted_commit[:7]}; run the review again"
+        )
+    if summary["blocking"] != 0:
+        return f"the review found {summary['blocking']} blocking item(s)"
+    return None
+
+
+def _advance_stage(task_state: dict, finished: str, following: str) -> None:
+    task_state["stages"][finished]["status"] = "done"
+    if following in task_state["stages"]:
+        task_state["stages"][following]["status"] = "in-progress"
+    task_state["stage"] = following
+    record_event(task_state, f"stage: {finished} -> {following}")
+
+
+def _block_task(task_state: dict, reason: str, event: str) -> None:
+    task_state["status"] = "blocked"
+    task_state["blocked_reason"] = reason
+    record_event(task_state, event)
+
+
+def _steps_before(task_state: dict, step_id: int) -> list[dict]:
+    earlier_steps = []
+    for step in task_state["steps"]:
+        if step["id"] == step_id:
+            break
+        earlier_steps.append(step)
+    return earlier_steps
 
 
 def _new_step(step_id: int, name: str, scope: list[str], checks: list[str], covers: list[str]) -> dict:
@@ -223,306 +438,3 @@ def _new_step(step_id: int, name: str, scope: list[str], checks: list[str], cove
         "review_count": 0,
         "commit": None,
     }
-
-
-def approve_plan(root: Path, task_id: str, base_commit: str, steps: list[PlanStep]) -> dict:
-    state = load_state(root, task_id)
-    if state["stage"] != "plan" or state["status"] != "awaiting-approval":
-        raise ZimeError(
-            f"only a plan in status awaiting-approval can be approved; "
-            f"task is at {state['stage']}/{state['status']}"
-        )
-    state["stages"]["plan"]["approved"] = date.today().isoformat()
-    state["base_commit"] = base_commit
-    state["steps"] = [_new_step(s.id, s.name, s.scope, s.checks, s.covers) for s in steps]
-    state["stage"] = "implement"
-    state["status"] = "in-progress"
-    log(state, "plan approved; stage: plan -> implement")
-    save_state(root, state)
-    return state
-
-
-# --- steps ------------------------------------------------------------------
-
-def find_step(state: dict, step_id: int) -> dict:
-    for step in state["steps"]:
-        if step["id"] == step_id:
-            return step
-    raise ZimeError(f"task '{state['id']}' has no step {step_id}")
-
-
-def review_name(state: dict, target: str) -> str:
-    """Name of the current (most recent) review for a step id or 'final'."""
-    if target == "final":
-        return f"final-round-{max(state['final_review']['review_count'] - 1, 0)}"
-    try:
-        step = find_step(state, int(target))
-    except ValueError:
-        raise ZimeError(f"review target must be a step number or 'final', got '{target}'") from None
-    return f"step-{step['id']}-attempt-{max(step['review_count'] - 1, 0)}"
-
-
-def _require_stage(state: dict, stage: str, action: str) -> None:
-    _require_active(state)
-    if state["stage"] != stage:
-        raise ZimeError(f"cannot {action}: task is in stage {state['stage']}, not {stage}")
-
-
-def _require_committed(root: Path) -> None:
-    dirty = is_dirty(root, (f"{TASKS_DIR}/",))
-    if dirty:
-        raise ZimeError("commit first; uncommitted changes: " + ", ".join(dirty))
-
-
-def step_start(root: Path, task_id: str, step_id: int) -> dict:
-    state = load_state(root, task_id)
-    _require_stage(state, "implement", f"start step {step_id}")
-    step = find_step(state, step_id)
-    if step["status"] != "pending":
-        raise ZimeError(f"step {step_id} is {step['status']}, not pending")
-    for earlier in state["steps"]:
-        if earlier["id"] == step_id:
-            break
-        if earlier["status"] != "review-pass":
-            raise ZimeError(
-                f"step {earlier['id']} is {earlier['status']}; it must be review-pass before step {step_id} starts"
-            )
-    step["status"] = "in-progress"
-    log(state, f"step {step_id}: pending -> in-progress")
-    save_state(root, state)
-    return state
-
-
-def step_submit(root: Path, task_id: str, step_id: int) -> dict:
-    state = load_state(root, task_id)
-    _require_stage(state, "implement", f"submit step {step_id}")
-    step = find_step(state, step_id)
-    if step["status"] not in ("in-progress", "fixing"):
-        raise ZimeError(f"step {step_id} is {step['status']}; only an in-progress or fixing step can be submitted")
-    _require_committed(root)
-    previous = step["status"]
-    step["commit"] = head_commit(root)
-    step["review_count"] += 1
-    step["status"] = "review"
-    log(state, f"step {step_id}: {previous} -> review ({step['commit'][:7]})")
-    save_state(root, state)
-    return state
-
-
-def _require_verdict_file(root: Path, task_id: str, name: str) -> None:
-    if not (task_dir(root, task_id) / "reviews" / f"{name}.md").exists():
-        raise ZimeError(
-            f"save the reviewer's verdict to {TASKS_DIR}/{task_id}/reviews/{name}.md before recording it"
-        )
-
-
-def _require_clean_review(root: Path, task_id: str, name: str, commit: str) -> None:
-    path = task_dir(root, task_id) / "reviews" / f"{name}.summary.yaml"
-    if not path.exists():
-        raise ZimeError(
-            f"cannot approve: no review run found ({TASKS_DIR}/{task_id}/reviews/{name}.summary.yaml); "
-            f"the reviewer must call the review tool first"
-        )
-    try:
-        summary = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise ZimeError(f"cannot approve: review summary {name}.summary.yaml is not valid YAML: {exc}") from exc
-    if not isinstance(summary, dict) or "commit" not in summary or "blocking" not in summary:
-        raise ZimeError(f"cannot approve: review summary {name}.summary.yaml is incomplete")
-    if summary["commit"] != commit:
-        raise ZimeError(
-            f"cannot approve: the review ran on commit {str(summary['commit'])[:7]} "
-            f"but the submitted commit is {commit[:7]}; run the review again"
-        )
-    if summary["blocking"] != 0:
-        raise ZimeError(f"cannot approve: the review found {summary['blocking']} blocking item(s)")
-
-
-def _require_verdict(verdict: str) -> None:
-    if verdict not in VERDICTS:
-        raise ZimeError(f"verdict must be 'approve' or 'needs-fix', got '{verdict}'")
-
-
-def step_verdict(root: Path, task_id: str, step_id: int, verdict: str, cfg: Config) -> dict:
-    _require_verdict(verdict)
-    state = load_state(root, task_id)
-    _require_stage(state, "implement", f"record a verdict for step {step_id}")
-    step = find_step(state, step_id)
-    if step["status"] != "review":
-        raise ZimeError(f"step {step_id} is {step['status']}, not in review")
-    name = review_name(state, str(step_id))
-    _require_verdict_file(root, task_id, name)
-
-    if verdict == "approve":
-        _require_clean_review(root, task_id, name, step["commit"])
-        step["status"] = "review-pass"
-        log(state, f"step {step_id}: review -> review-pass")
-    elif step["fix_attempts"] >= cfg.max_fix_attempts:
-        step["status"] = "blocked"
-        state["status"] = "blocked"
-        state["blocked_reason"] = (
-            f"step {step_id} still fails review after {step['fix_attempts']} fix attempts (see reviews/{name}.md)"
-        )
-        log(state, f"step {step_id}: blocked (fix cap {cfg.max_fix_attempts})")
-    else:
-        step["fix_attempts"] += 1
-        step["status"] = "fixing"
-        log(state, f"step {step_id}: review -> fixing (attempt {step['fix_attempts']})")
-    save_state(root, state)
-    return state
-
-
-def step_add(root: Path, task_id: str, name: str, scope: list[str], checks: list[str]) -> dict:
-    state = load_state(root, task_id)
-    _require_active(state)
-    if state["final_review"]["status"] != "needs-fix":
-        raise ZimeError("steps can only be added when the final review said needs-fix")
-    if not name.strip():
-        raise ZimeError("the step needs a name")
-    if not scope:
-        raise ZimeError("the step needs a scope: list the files it may change")
-    if "static" not in checks or any(c not in CHECK_KINDS for c in checks):
-        raise ZimeError(f"checks must include 'static' and use only {list(CHECK_KINDS)}, got {checks}")
-    step_id = max((s["id"] for s in state["steps"]), default=0) + 1
-    state["steps"].append(_new_step(step_id, name.strip(), scope, checks, []))
-    state["stage"] = "implement"
-    state["final_review"]["status"] = "pending"
-    log(state, f"step {step_id} added after final review round {state['final_review']['rounds']}")
-    save_state(root, state)
-    return state
-
-
-# --- final review -----------------------------------------------------------
-
-def final_start(root: Path, task_id: str) -> dict:
-    state = load_state(root, task_id)
-    _require_stage(state, "implement", "start the final review")
-    waiting = [s for s in state["steps"] if s["status"] != "review-pass"]
-    if waiting or not state["steps"]:
-        detail = ", ".join(f"step {s['id']} is {s['status']}" for s in waiting) or "there are no steps"
-        raise ZimeError(f"every step must be review-pass before the final review; {detail}")
-    _require_committed(root)
-    final = state["final_review"]
-    final["commit"] = head_commit(root)
-    final["review_count"] += 1
-    final["status"] = "review"
-    state["stage"] = "final-review"
-    log(state, f"stage: implement -> final-review ({final['commit'][:7]})")
-    save_state(root, state)
-    return state
-
-
-def final_verdict(root: Path, task_id: str, verdict: str, cfg: Config) -> dict:
-    _require_verdict(verdict)
-    state = load_state(root, task_id)
-    _require_stage(state, "final-review", "record the final verdict")
-    final = state["final_review"]
-    if final["status"] != "review":
-        raise ZimeError(f"the final review is {final['status']}, not in review")
-    name = review_name(state, "final")
-    _require_verdict_file(root, task_id, name)
-
-    if verdict == "approve":
-        _require_clean_review(root, task_id, name, final["commit"])
-        final["status"] = "approved"
-        state["stage"] = "done"
-        state["status"] = "done"
-        log(state, "final review approved; task done")
-    elif final["rounds"] >= cfg.max_final_rounds:
-        state["status"] = "blocked"
-        state["blocked_reason"] = (
-            f"the final review still fails after {final['rounds']} fix rounds (see reviews/{name}.md)"
-        )
-        log(state, f"final review: blocked (round cap {cfg.max_final_rounds})")
-    else:
-        final["rounds"] += 1
-        final["status"] = "needs-fix"
-        log(state, f"final review: needs-fix (round {final['rounds']})")
-    save_state(root, state)
-    return state
-
-
-def unblock(root: Path, task_id: str, reset_attempts: bool) -> dict:
-    state = load_state(root, task_id)
-    if state["status"] != "blocked":
-        raise ZimeError(f"task '{task_id}' is not blocked")
-    blocked_steps = [s for s in state["steps"] if s["status"] == "blocked"]
-    if blocked_steps:
-        for step in blocked_steps:
-            step["status"] = "fixing"
-            if reset_attempts:
-                step["fix_attempts"] = 0
-        what = ", ".join(f"step {s['id']} -> fixing" for s in blocked_steps)
-    else:
-        state["final_review"]["status"] = "needs-fix"
-        if reset_attempts:
-            state["final_review"]["rounds"] = 0
-        what = "final review -> needs-fix"
-    state["status"] = "in-progress"
-    state["blocked_reason"] = None
-    log(state, f"unblocked: {what}" + (" (counter reset)" if reset_attempts else ""))
-    save_state(root, state)
-    return state
-
-
-# --- resume -----------------------------------------------------------------
-
-def next_action(state: dict) -> str:
-    tid = state["id"]
-    stage, status = state["stage"], state["status"]
-    if status == "blocked":
-        return f"blocked: {state['blocked_reason']}; report to the human; after instruction: zime unblock {tid}"
-    if stage == "intake":
-        return f"write ticket.md, then: zime stage done {tid} intake"
-    if stage == "research":
-        return f"dispatch researcher; save research.md; then: zime stage done {tid} research"
-    if stage == "plan":
-        if status == "awaiting-approval":
-            return f"show plan.md to the human; on approval: zime plan approve {tid}"
-        return f"dispatch planner; then: zime stage done {tid} plan"
-    if stage == "implement":
-        for step in state["steps"]:
-            n, st = step["id"], step["status"]
-            if st == "review-pass":
-                continue
-            if st == "pending":
-                return f"zime step start {tid} {n}; then dispatch implementer: step {n}"
-            if st == "in-progress":
-                return f"dispatch implementer: step {n}; commit; then: zime step submit {tid} {n}"
-            name = review_name(state, str(n))
-            if st == "review":
-                return (
-                    f"dispatch reviewer: step {n}; save verdict to reviews/{name}.md; "
-                    f"then: zime step verdict {tid} {n} approve|needs-fix"
-                )
-            return (
-                f"dispatch implementer: step {n}, fix attempt {step['fix_attempts']}, "
-                f"verdict reviews/{name}.md; commit; then: zime step submit {tid} {n}"
-            )
-        return f"zime final start {tid}"
-    if stage == "final-review":
-        if state["final_review"]["status"] == "needs-fix":
-            return f"add fix steps: zime step add {tid} --name ... --scope ..."
-        name = review_name(state, "final")
-        return (
-            f"dispatch reviewer: final; save verdict to reviews/{name}.md; "
-            f"then: zime final verdict {tid} approve|needs-fix"
-        )
-    return "nothing to do"
-
-
-def unfinished(root: Path) -> list[dict]:
-    """States of tasks that are not done. A broken file is reported, not hidden."""
-    base = root / "docs" / "tasks"
-    if not base.is_dir():
-        return []
-    out: list[dict] = []
-    for folder in sorted(p for p in base.iterdir() if (p / STATE_FILE).exists()):
-        try:
-            state = load_state(root, folder.name)
-        except ZimeError as exc:
-            out.append({"id": folder.name, "error": str(exc)})
-            continue
-        if state["status"] != "done":
-            out.append(state)
-    return out

@@ -1,10 +1,11 @@
 import pytest
+
 from conftest import write
 from helpers import PLAN, T, at_intake, at_plan, at_research, awaiting
-
 from zime.errors import ZimeError
 from zime.plan import parse_plan
-from zime.state import approve_plan, init_task, load_state, stage_done, task_dir
+from zime.state import approve_plan, init_task, stage_done
+from zime.state_store import load_state, task_dir
 
 
 def test_init_creates_state(repo):

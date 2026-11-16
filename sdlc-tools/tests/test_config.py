@@ -1,6 +1,6 @@
 import pytest
-from conftest import write
 
+from conftest import write
 from zime.config import Config, load_config
 from zime.errors import ZimeError
 

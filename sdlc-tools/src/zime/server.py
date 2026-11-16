@@ -1,16 +1,15 @@
 """The `sdlc` MCP server. It exposes exactly one tool: review."""
-from __future__ import annotations
 
 from pathlib import Path
 
 import yaml
 from mcp.server.mcpserver import MCPServer
 
-from .adapters.base import default_runner
-from .config import load_config
-from .errors import ZimeError
-from .gitutil import repo_root
-from .review import run_review
+from zime.adapters.base import run_subprocess
+from zime.config import load_config
+from zime.errors import ZimeError
+from zime.gitutil import repo_root
+from zime.review import run_review
 
 mcp = MCPServer("sdlc")
 
@@ -46,9 +45,9 @@ def review(task_id: str, target: str) -> str:
     """
     try:
         root = repo_root(Path.cwd())
-        summary = run_review(root, task_id, target, load_config(root), runner=default_runner)
-    except ZimeError as exc:
-        return yaml.safe_dump({"error": str(exc)}, sort_keys=False, allow_unicode=True)
+        summary = run_review(root, task_id, target, load_config(root), runner=run_subprocess)
+    except ZimeError as error:
+        return yaml.safe_dump({"error": str(error)}, sort_keys=False, allow_unicode=True)
     return yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
 
 

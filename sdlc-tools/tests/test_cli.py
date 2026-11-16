@@ -1,10 +1,10 @@
 import pytest
-from conftest import commit, write
-from fakes import make_runner, tools  # noqa: F401  (tools is a fixture)
-from helpers import PLAN, T, TICKET, at_intake, awaiting
 
+from conftest import commit, write
+from fakes import make_runner
+from helpers import PLAN, TICKET, T, at_intake, awaiting
 from zime.cli import main
-from zime.state import load_state
+from zime.state_store import load_state
 
 
 @pytest.fixture
@@ -86,7 +86,7 @@ def test_plan_approve_with_missing_tool_keeps_state(repo, zime, tools, monkeypat
     commit(repo, "project")
     awaiting(repo)
     tools.add("pyright")
-    monkeypatch.setattr("zime.cli.default_runner", make_runner())
+    monkeypatch.setattr("zime.cli.run_subprocess", make_runner())
     code, _, err = zime(repo, "plan", "approve", "t1")
     assert code == 1 and "pyright: tool-missing" in err
     assert load_state(repo, "t1")["status"] == "awaiting-approval"
@@ -119,7 +119,7 @@ def test_plan_approve_refuses_uncommitted_source_changes(repo, zime, tools, monk
     commit(repo, "project")
     awaiting(repo)
     write(repo, "src/stray.py", "x = 1\n")
-    monkeypatch.setattr("zime.cli.default_runner", make_runner())
+    monkeypatch.setattr("zime.cli.run_subprocess", make_runner())
     code, _, err = zime(repo, "plan", "approve", "t1")
     assert code == 1 and "src/stray.py" in err
     assert load_state(repo, "t1")["status"] == "awaiting-approval"

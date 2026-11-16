@@ -1,4 +1,5 @@
 """Structural checks on the markdown kit: the contracts other parts rely on."""
+
 import dataclasses
 from pathlib import Path
 
@@ -82,7 +83,7 @@ def test_review_skill_files_exist():
 def test_every_registered_language_has_a_review_folder_naming_its_checks():
     for language, adapter in REGISTRY.items():
         text = (KIT / "skills/review" / language / "REVIEW.md").read_text(encoding="utf-8")
-        for check in adapter.checks(Path(".")):
+        for check in adapter.checks(Path()):
             assert f"`{check.name}`" in text, f"{language}: {check.name}"
 
 
@@ -94,6 +95,7 @@ def test_review_skill_explains_every_status():
 
 # --- orchestrator, experiences, TUNING ---------------------------------------
 
+
 def test_skill_names():
     assert fm(KIT / "skills/sdlc-orchestrator/SKILL.md")["name"] == "sdlc-orchestrator"
     assert fm(KIT / "skills/experiences/SKILL.md")["name"] == "experiences"
@@ -102,10 +104,23 @@ def test_skill_names():
 def test_orchestrator_names_every_agent_and_command():
     text = body(KIT / "skills/sdlc-orchestrator/SKILL.md")
     for word in [
-        "researcher", "planner", "implementer", "reviewer",
-        "zime resume", "zime next", "zime init", "zime stage done", "zime plan check", "zime plan approve",
-        "zime step start", "zime step submit", "zime step verdict", "zime step add",
-        "zime final start", "zime final verdict", "zime unblock",
+        "researcher",
+        "planner",
+        "implementer",
+        "reviewer",
+        "zime resume",
+        "zime next",
+        "zime init",
+        "zime stage done",
+        "zime plan check",
+        "zime plan approve",
+        "zime step start",
+        "zime step submit",
+        "zime step verdict",
+        "zime step add",
+        "zime final start",
+        "zime final verdict",
+        "zime unblock",
         "no experience match",
         "Follow your agent instructions for method; this dispatch supplies inputs only.",
     ]:

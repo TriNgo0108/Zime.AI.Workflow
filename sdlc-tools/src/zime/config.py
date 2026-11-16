@@ -1,13 +1,21 @@
-from __future__ import annotations
+"""Tunable settings, read from an optional `sdlc.yaml` at the repository root."""
 
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 import yaml
 
-from .errors import ZimeError
+from zime.errors import ZimeError
 
 CONFIG_FILE = "sdlc.yaml"
+BLOCK_ON_CHOICES = ("error", "warning")
+_WHOLE_NUMBER_SETTINGS = (
+    "max_fix_attempts",
+    "max_final_rounds",
+    "summary_row_cap",
+    "check_timeout_seconds",
+    "experiences_per_dispatch",
+)
 
 
 @dataclass(frozen=True)
@@ -18,50 +26,61 @@ class Config:
     summary_row_cap: int = 30
     check_timeout_seconds: int = 600
     experiences_per_dispatch: int = 3
-    # language -> check name -> full argv
+    # language -> check name -> full command line
     commands: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
 
-_INT_KEYS = {f.name for f in fields(Config) if f.type == "int"}
-
-
 def load_config(repo_root: Path) -> Config:
-    path = repo_root / CONFIG_FILE
-    if not path.exists():
+    config_path = repo_root / CONFIG_FILE
+    if not config_path.exists():
         return Config()
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise ZimeError(f"{CONFIG_FILE} is not valid YAML: {exc}") from exc
-    if data is None:
+        settings = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        raise ZimeError(f"{CONFIG_FILE} is not valid YAML: {error}") from error
+    if settings is None:
         return Config()
-    if not isinstance(data, dict):
-        raise ZimeError(f"{CONFIG_FILE} must be a mapping of settings")
 
-    known = {f.name for f in fields(Config)}
-    unknown = sorted(set(data) - known)
-    if unknown:
-        raise ZimeError(
-            f"{CONFIG_FILE}: unknown setting(s) {', '.join(unknown)}; known: {', '.join(sorted(known))}"
-        )
-    for key in _INT_KEYS & set(data):
-        value = data[key]
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ZimeError(f"{CONFIG_FILE}: {key} must be a non-negative whole number, got {value!r}")
-    if "block_on" in data and data["block_on"] not in ("error", "warning"):
-        raise ZimeError(f"{CONFIG_FILE}: block_on must be 'error' or 'warning', got {data['block_on']!r}")
-    if "commands" in data:
-        _check_commands(data["commands"])
-    return Config(**data)
+    problem = _find_settings_problem(settings)
+    if problem:
+        raise ZimeError(f"{CONFIG_FILE}: {problem}")
+    return Config(**settings)
 
 
-def _check_commands(commands: object) -> None:
-    problem = f"{CONFIG_FILE}: commands must map language -> check name -> list of arguments"
+def _find_settings_problem(settings: object) -> str | None:
+    """The first thing wrong with the settings, or None when they are usable."""
+    if not isinstance(settings, dict):
+        return "the file must be a mapping of settings"
+
+    known_settings = {setting.name for setting in fields(Config)}
+    unknown_settings = sorted(set(settings) - known_settings)
+    if unknown_settings:
+        return f"unknown setting(s) {', '.join(unknown_settings)}; known: {', '.join(sorted(known_settings))}"
+
+    for name in _WHOLE_NUMBER_SETTINGS:
+        if name in settings and not _is_whole_number(settings[name]):
+            return f"{name} must be a non-negative whole number, got {settings[name]!r}"
+
+    if settings.get("block_on", "error") not in BLOCK_ON_CHOICES:
+        return f"block_on must be 'error' or 'warning', got {settings['block_on']!r}"
+
+    if "commands" in settings and not _is_command_table(settings["commands"]):
+        return "commands must map language -> check name -> list of arguments"
+    return None
+
+
+def _is_whole_number(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_command_table(commands: object) -> bool:
     if not isinstance(commands, dict):
-        raise ZimeError(problem)
+        return False
     for checks in commands.values():
         if not isinstance(checks, dict):
-            raise ZimeError(problem)
-        for argv in checks.values():
-            if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
-                raise ZimeError(problem)
+            return False
+        for command_line in checks.values():
+            is_text_list = isinstance(command_line, list) and all(isinstance(part, str) for part in command_line)
+            if not is_text_list or not command_line:
+                return False
+    return True

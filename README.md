@@ -152,10 +152,10 @@ reviewed.
 
 ## Adding a language
 
-1. Add an adapter in `sdlc-tools/src/zime/adapters/<language>.py`: the file
-   extensions it owns, the marker file that identifies a project root, and
-   for each check the command and a function that turns its output into
-   findings.
+1. Add an adapter in `sdlc-tools/src/zime/adapters/<language>.py`: a
+   `LanguageAdapter` with the file extensions it owns, the marker file that
+   identifies a project root, and its checks. Each check names its command
+   and an `OutputParser` that turns that tool's output into findings.
 2. Register it in `sdlc-tools/src/zime/adapters/__init__.py`.
 3. Add `sdlc-kit/.claude/skills/review/<language>/REVIEW.md` describing what
    each check means and what to look for in the diff.
@@ -179,5 +179,54 @@ Codex or Devin wrappers can be added beside `sdlc-kit/.claude/`.
 
 ```bash
 cd sdlc-tools
-uv run pytest
+uv run pytest                  # tests
+uv run ruff check src tests    # lint
+uv run ruff format src tests   # format
 ```
+
+### How the code is organised
+
+| Module | Responsibility |
+|---|---|
+| `state_store.py` | The shape of `pipeline.yaml`: load, validate, save |
+| `state.py` | Every legal move on a task's state |
+| `next_action.py` | What to do next, read from the state |
+| `plan.py`, `front_matter.py` | Reading and validating `ticket.md` and `plan.md` |
+| `review.py` | The review run and the baseline |
+| `review_target.py` | What a review looks at: one step, or the whole task |
+| `project_roots.py` | Which language projects a set of files belongs to |
+| `adapters/` | One adapter per language, one output parser per tool |
+| `sarif.py`, `check_status.py` | Findings, SARIF 2.1.0 and check statuses |
+| `experiences.py` | The experiences store |
+| `cli.py`, `server.py` | The `zime` command and the MCP server; thin wrappers |
+
+Where the code would otherwise branch on a kind, it selects a strategy:
+
+| Varies by | Strategy | Chosen in |
+|---|---|---|
+| Language | `LanguageAdapter` (`PythonAdapter`, `TypeScriptAdapter`) | `adapters.REGISTRY` |
+| Tool output format | `OutputParser` (one class per tool) | each `Check` |
+| Review target | `ReviewTarget` (`StepTarget`, `FinalTarget`) | `select_review_target` |
+| Pipeline stage | one closer and one next-action describer per stage | `state._STAGE_CLOSERS`, `next_action._ACTION_BY_STAGE` |
+| Experience trigger | one evidence check per trigger | `experiences._TRIGGER_CHECKS` |
+
+### Conventions
+
+Ruff enforces most of these; the rule set is in `sdlc-tools/pyproject.toml`.
+
+- **Absolute imports only.** `from zime.plan import ...`, never `from .plan`.
+- **Names say what the thing is.** No single-letter or abbreviated names
+  outside a one-line comprehension. A function that checks something and
+  returns the problem is named `_find_..._problem`; one that refuses is
+  named `_require_...`.
+- **Exceptions are for refusals only.**
+  - The package raises one exception type, `ZimeError`, and only when an
+    operation cannot proceed and the user can act on the message.
+  - An expected outcome is a return value: a check's status, a
+    `ParseOutcome` for output that could not be read, a list of plan
+    problems, the malformed files a search skipped.
+  - Built-in exceptions are never raised for control flow, and `Exception`
+    is never caught. An error from a library is caught at the call that
+    produces it and turned into a value or a `ZimeError` there.
+  - Parsers and adapters raise nothing.
+- **Small functions.** Complexity is capped at 10 per function.

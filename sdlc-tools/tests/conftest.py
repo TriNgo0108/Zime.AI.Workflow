@@ -35,3 +35,11 @@ def repo(tmp_path: Path) -> Path:
     write(root, "README.md", "seed\n")
     commit(root, "initial")
     return root
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    """Pretend every tool is installed, except the names added to the returned set."""
+    missing: set[str] = set()
+    monkeypatch.setattr("zime.adapters.base.resolve_executable", lambda name, root: None if name in missing else name)
+    return missing

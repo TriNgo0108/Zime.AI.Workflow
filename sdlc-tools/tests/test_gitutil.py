@@ -1,6 +1,6 @@
 import pytest
-from conftest import commit, write
 
+from conftest import commit, write
 from zime.errors import ZimeError
 from zime.gitutil import changed_files, diff_text, head_commit, is_dirty, repo_root
 

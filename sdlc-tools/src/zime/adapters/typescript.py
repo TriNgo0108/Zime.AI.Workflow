@@ -1,129 +1,184 @@
-from __future__ import annotations
+"""TypeScript: tsc, eslint, and vitest or jest."""
 
-import json
 import re
-import subprocess
 from pathlib import Path
 
-from ..sarif import Finding
-from .base import Adapter, Check, parse_junit, to_repo_rel
+from zime.adapters.base import (
+    ArgumentBuilder,
+    Check,
+    LanguageAdapter,
+    OutputParser,
+    ParseOutcome,
+    ToolRun,
+    decode_json,
+    first_line,
+    read_text_file,
+)
+from zime.adapters.junit import TEST_FAILURE_RULE, JunitDialect, read_junit_report
+from zime.plan import STATIC_CHECKS, TEST_CHECKS
+from zime.sarif import Finding
 
-_TSC_LINE = re.compile(r"^(.+?)\((\d+),\d+\): (error|warning) (TS\d+): (.*)$")
+# Exit codes that mean the tool ran normally: 0 = clean, 1 = it found problems.
+_RAN_NORMALLY = (0, 1)
+ESLINT_ERROR_SEVERITY = 2
+_TSC_DIAGNOSTIC_LINE = re.compile(r"^(.+?)\((\d+),\d+\): (error|warning) (TS\d+): (.*)$")
+_VITEST_DIALECT = JunitDialect(classname_is_file=True)
+_XML_START = "<"
 
 
-def parse_tsc(proc: subprocess.CompletedProcess[str], outfile: Path, root: Path, repo_root: Path) -> list[Finding]:
-    findings: list[Finding] = []
-    for raw in (proc.stdout or "").splitlines():
-        match = _TSC_LINE.match(raw.strip())
-        if match:
-            file, line, level, rule, message = match.groups()
-            findings.append(Finding("tsc", rule, level, to_repo_rel(file, root, repo_root), int(line), message))
-    if proc.returncode != 0 and not findings:
-        # e.g. "error TS5023: Unknown compiler option" or a missing compiler: nothing was checked
-        raise ValueError(f"tsc exited with {proc.returncode} and reported no file diagnostics")
-    return findings
+class TscOutputParser(OutputParser):
+    """`tsc --pretty false` prints one line per diagnostic: file(line,col): error TS1234: message."""
+
+    def parse(self, tool_run: ToolRun) -> ParseOutcome:
+        findings = []
+        for output_line in tool_run.stdout.splitlines():
+            diagnostic = _TSC_DIAGNOSTIC_LINE.match(output_line.strip())
+            if diagnostic:
+                file, line, level, rule, message = diagnostic.groups()
+                findings.append(Finding("", rule, level, tool_run.repo_relative(file), int(line), message))
+        if tool_run.return_code != 0 and not findings:
+            # For example "error TS5023: Unknown compiler option": nothing was checked.
+            return ParseOutcome.unreadable(f"tsc exited with {tool_run.return_code} and reported no file diagnostics")
+        return ParseOutcome.parsed(findings)
 
 
-def parse_eslint(proc: subprocess.CompletedProcess[str], outfile: Path, root: Path, repo_root: Path) -> list[Finding]:
-    if proc.returncode not in (0, 1):
-        raise ValueError(f"eslint exited with {proc.returncode}")
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"eslint did not print JSON: {exc}") from exc
-    if not isinstance(data, list):
-        raise ValueError("eslint output is not a list of file results")
-    findings: list[Finding] = []
-    for entry in data:
-        file = to_repo_rel(entry.get("filePath", ""), root, repo_root) if entry.get("filePath") else ""
-        for message in entry.get("messages", []):
-            findings.append(
-                Finding(
-                    check="eslint",
-                    rule=message.get("ruleId") or "eslint",
-                    level="error" if message.get("severity") == 2 else "warning",
-                    file=file,
-                    line=message.get("line"),
-                    message=message.get("message", ""),
+class EslintJsonParser(OutputParser):
+    """`eslint -f json` prints a list of per-file results on stdout."""
+
+    def parse(self, tool_run: ToolRun) -> ParseOutcome:
+        if tool_run.return_code not in _RAN_NORMALLY:
+            return ParseOutcome.unreadable(f"eslint exited with {tool_run.return_code}")
+        file_results = decode_json(tool_run.stdout)
+        if not isinstance(file_results, list):
+            return ParseOutcome.unreadable("eslint output is not a list of file results")
+
+        findings = []
+        for file_result in file_results:
+            file_path = file_result.get("filePath")
+            file = tool_run.repo_relative(file_path) if file_path else ""
+            findings += [self._to_finding(message, file) for message in file_result.get("messages", [])]
+        return ParseOutcome.parsed(findings)
+
+    @staticmethod
+    def _to_finding(message: dict, file: str) -> Finding:
+        return Finding(
+            check="",
+            rule=message.get("ruleId") or "eslint",
+            level="error" if message.get("severity") == ESLINT_ERROR_SEVERITY else "warning",
+            file=file,
+            line=message.get("line"),
+            message=message.get("message", ""),
+        )
+
+
+class JestReportParser(OutputParser):
+    """`jest --json --outputFile` writes one JSON document with a result per test file."""
+
+    def parse(self, tool_run: ToolRun) -> ParseOutcome:
+        report = decode_json(read_text_file(tool_run.report_file) or "")
+        if not isinstance(report, dict) or not isinstance(report.get("testResults"), list):
+            return ParseOutcome.unreadable("unreadable jest report")
+
+        findings = []
+        for suite in report["testResults"]:
+            file = tool_run.repo_relative(suite["name"]) if suite.get("name") else ""
+            failed_tests = [test for test in suite.get("assertionResults", []) if test.get("status") == "failed"]
+            findings += [self._failed_test_finding(test, file) for test in failed_tests]
+            if suite.get("status") == "failed" and not failed_tests:
+                # The file could not even run (syntax error, failed import).
+                findings.append(
+                    self._finding(file, None, f"suite failed to run: {first_line(suite.get('message') or '')}")
                 )
-            )
-    return findings
+        return ParseOutcome.parsed(findings)
+
+    def _failed_test_finding(self, test: dict, file: str) -> Finding:
+        location = test.get("location") or {}
+        failure_messages = test.get("failureMessages") or [""]
+        test_name = test.get("fullName") or test.get("title") or "test"
+        return self._finding(file, location.get("line"), f"{test_name}: {first_line(failure_messages[0])}")
+
+    @staticmethod
+    def _finding(file: str, line: int | None, message: str) -> Finding:
+        return Finding("", TEST_FAILURE_RULE, "error", file, line, message)
 
 
-def _first_line(text: str) -> str:
-    lines = text.strip().splitlines()
-    return lines[0].strip() if lines else "failed"
+class VitestReportParser(OutputParser):
+    """`vitest run --reporter=junit` writes a JUnit report to the report file."""
+
+    def parse(self, tool_run: ToolRun) -> ParseOutcome:
+        return read_junit_report(tool_run, _VITEST_DIALECT)
 
 
-def parse_jest(outfile: Path, root: Path, repo_root: Path) -> list[Finding]:
-    try:
-        data = json.loads(outfile.read_text(encoding="utf-8"))
-        suites = data["testResults"]
-    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
-        raise ValueError(f"unreadable jest report: {exc}") from exc
-    findings: list[Finding] = []
-    for suite in suites:
-        file = to_repo_rel(suite.get("name", ""), root, repo_root) if suite.get("name") else ""
-        failed = [a for a in suite.get("assertionResults", []) if a.get("status") == "failed"]
-        for assertion in failed:
-            location = assertion.get("location") or {}
-            messages = assertion.get("failureMessages") or [""]
-            name = assertion.get("fullName") or assertion.get("title") or "test"
-            findings.append(
-                Finding("tests", "test-failure", "error", file, location.get("line"), f"{name}: {_first_line(messages[0])}")
-            )
-        if suite.get("status") == "failed" and not failed:
-            # the file could not even run (syntax error, failed import)
-            findings.append(
-                Finding("tests", "test-failure", "error", file, None, f"suite failed to run: {_first_line(suite.get('message') or '')}")
-            )
-    return findings
+class TestReportParser(OutputParser):
+    """Reads whichever report the test runner wrote.
+
+    The format is recognised from the content, so a command set in sdlc.yaml
+    can use either runner.
+    """
+
+    __test__ = False  # not a pytest test class, despite the name
+
+    def parse(self, tool_run: ToolRun) -> ParseOutcome:
+        report_text = read_text_file(tool_run.report_file)
+        if report_text is None:
+            return ParseOutcome.unreadable(f"the test runner exited with {tool_run.return_code} and wrote no report")
+        format_parser = VitestReportParser() if report_text.lstrip().startswith(_XML_START) else JestReportParser()
+        return format_parser.parse(tool_run)
 
 
-def parse_tests(proc: subprocess.CompletedProcess[str], outfile: Path, root: Path, repo_root: Path) -> list[Finding]:
-    """vitest writes JUnit XML, jest writes JSON; tell them apart by content so
-    a command set in sdlc.yaml can use either format."""
-    if not outfile.is_file():
-        raise ValueError(f"the test runner exited with {proc.returncode} and wrote no report")
-    try:
-        head = outfile.read_text(encoding="utf-8").lstrip()[:1]
-    except OSError as exc:
-        raise ValueError(f"unreadable test report: {exc}") from exc
-    if head == "<":
-        return parse_junit("tests", outfile, root, repo_root, zero_based_lines=False, classname_is_file=True)
-    return parse_jest(outfile, root, repo_root)
+def _tsc_arguments(_report_file: Path) -> list[str]:
+    return ["--noEmit", "--pretty", "false"]
 
 
-def _dependencies(root: Path) -> set[str]:
-    try:
-        data = json.loads((root / "package.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+def _eslint_arguments(_report_file: Path) -> list[str]:
+    return ["-f", "json", "."]
+
+
+def _vitest_arguments(report_file: Path) -> list[str]:
+    return ["run", "--reporter=junit", f"--outputFile={report_file}"]
+
+
+def _jest_arguments(report_file: Path) -> list[str]:
+    return ["--json", f"--outputFile={report_file}"]
+
+
+# Test runners in order of preference, recognised by their package name.
+_TEST_RUNNERS: tuple[tuple[str, ArgumentBuilder], ...] = (
+    ("vitest", _vitest_arguments),
+    ("jest", _jest_arguments),
+)
+
+
+def _declared_packages(project_root: Path) -> set[str]:
+    """Package names in package.json's dependencies and devDependencies."""
+    manifest = decode_json(read_text_file(project_root / "package.json") or "")
+    if not isinstance(manifest, dict):
         return set()
-    if not isinstance(data, dict):
-        return set()
-    names: set[str] = set()
-    for key in ("dependencies", "devDependencies"):
-        if isinstance(data.get(key), dict):
-            names.update(data[key])
-    return names
+    packages: set[str] = set()
+    for section in ("dependencies", "devDependencies"):
+        if isinstance(manifest.get(section), dict):
+            packages.update(manifest[section])
+    return packages
 
 
-class TypeScriptAdapter(Adapter):
+class TypeScriptAdapter(LanguageAdapter):
     language = "typescript"
     extensions = (".ts", ".tsx", ".mts", ".cts")
     root_markers = ("package.json",)
 
-    def checks(self, root: Path) -> list[Check]:
-        has_tsconfig = (root / "tsconfig.json").is_file()
-        deps = _dependencies(root)
-        if "vitest" in deps:
-            test_tool, test_args = "vitest", lambda out: ["run", "--reporter=junit", f"--outputFile={out}"]
-        elif "jest" in deps:
-            test_tool, test_args = "jest", lambda out: ["--json", f"--outputFile={out}"]
-        else:
-            test_tool, test_args = "", None
+    def checks(self, project_root: Path) -> list[Check]:
+        has_tsconfig = (project_root / "tsconfig.json").is_file()
         return [
-            Check("tsc", "static", "tsc", (lambda out: ["--noEmit", "--pretty", "false"]) if has_tsconfig else None, parse_tsc),
-            Check("eslint", "static", "eslint", lambda out: ["-f", "json", "."], parse_eslint),
-            Check("tests", "tests", test_tool, test_args, parse_tests),
+            Check("tsc", STATIC_CHECKS, "tsc", _tsc_arguments if has_tsconfig else None, TscOutputParser()),
+            Check("eslint", STATIC_CHECKS, "eslint", _eslint_arguments, EslintJsonParser()),
+            self._tests_check(project_root),
         ]
+
+    @staticmethod
+    def _tests_check(project_root: Path) -> Check:
+        packages = _declared_packages(project_root)
+        for runner_name, build_arguments in _TEST_RUNNERS:
+            if runner_name in packages:
+                return Check("tests", TEST_CHECKS, runner_name, build_arguments, TestReportParser())
+        # No known runner: the check exists but is not configured, which blocks a review.
+        return Check("tests", TEST_CHECKS, "", None, TestReportParser())

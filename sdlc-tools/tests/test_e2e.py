@@ -1,10 +1,11 @@
 """One task driven through the pipeline with the CLI only."""
-import pytest
-from conftest import commit, write
-from fakes import make_runner, pyright_out, tools  # noqa: F401  (tools is a fixture)
 
+import pytest
+
+from conftest import commit, write
+from fakes import make_runner, pyright_out
 from zime.cli import main
-from zime.state import load_state
+from zime.state_store import load_state
 
 T = "docs/tasks/t1"
 TICKET = "## Problem\nx\n## Acceptance Criteria\n- AC-1: names are quoted\n"
@@ -23,7 +24,7 @@ def zime(repo, monkeypatch, capsys, tools):
     monkeypatch.chdir(repo)
     write(repo, "pyproject.toml", "[project]\nname='x'\n")
     commit(repo, "project")
-    monkeypatch.setattr("zime.cli.default_runner", make_runner())
+    monkeypatch.setattr("zime.cli.run_subprocess", make_runner())
 
     def run(*args, ok=True):
         code = main([str(a) for a in args])
@@ -74,7 +75,7 @@ def test_full_pipeline(repo, zime):
 
 def test_approval_is_refused_while_the_review_blocks(repo, zime, monkeypatch):
     to_review(repo, zime)
-    monkeypatch.setattr("zime.cli.default_runner", BAD)
+    monkeypatch.setattr("zime.cli.run_subprocess", BAD)
     assert "blocking: 1" in zime("review", "t1", 1)
     write(repo, f"{T}/reviews/step-1-attempt-0.md", "APPROVE anyway")
     assert "1 blocking" in zime("step", "verdict", "t1", 1, "approve", ok=False)
@@ -83,7 +84,7 @@ def test_approval_is_refused_while_the_review_blocks(repo, zime, monkeypatch):
 
 def test_fix_loop_then_block(repo, zime, monkeypatch):
     to_review(repo, zime)
-    monkeypatch.setattr("zime.cli.default_runner", BAD)
+    monkeypatch.setattr("zime.cli.run_subprocess", BAD)
     for attempt in range(4):
         zime("review", "t1", 1)
         write(repo, f"{T}/reviews/step-1-attempt-{attempt}.md", "## Verdict\nNEEDS-FIX\n")
@@ -101,5 +102,5 @@ def test_fix_loop_then_block(repo, zime, monkeypatch):
     write(repo, "src/csv.py", "# fixed by hand\n")
     commit(repo, "t1: step 1 fix after unblock")
     zime("step", "submit", "t1", 1)
-    monkeypatch.setattr("zime.cli.default_runner", make_runner())
+    monkeypatch.setattr("zime.cli.run_subprocess", make_runner())
     assert "blocking: 0" in zime("review", "t1", 1)

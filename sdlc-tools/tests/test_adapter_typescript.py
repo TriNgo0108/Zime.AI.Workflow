@@ -1,31 +1,29 @@
 import json
-import subprocess
 from pathlib import Path
 
-import pytest
 from conftest import write
-
 from zime.adapters import adapter_for
+from zime.adapters.base import ParseOutcome, ToolRun
 from zime.adapters.typescript import TypeScriptAdapter
 
 FIXTURES = Path(__file__).parent / "fixtures" / "typescript"
 ROOT = Path("C:/work/proj")  # the root the fixtures were recorded under
+NO_REPORT = Path("does-not-exist.out")
 
 
-def checks_for(root: Path):
-    return {c.name: c for c in TypeScriptAdapter().checks(root)}
+def checks_for(project_root: Path):
+    return {check.name: check for check in TypeScriptAdapter().checks(project_root)}
 
 
 CHECKS = checks_for(ROOT)
 
 
-def fx(name: str) -> str:
+def fixture_text(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
 
 
-def parse(name: str, stdout: str = "", rc: int = 0, outfile: Path | None = None):
-    proc = subprocess.CompletedProcess([name], rc, stdout, "")
-    return CHECKS[name].parse(proc, outfile or Path("does-not-exist.out"), ROOT, ROOT)
+def parse(check_name: str, stdout: str = "", return_code: int = 0, report_file: Path = NO_REPORT) -> ParseOutcome:
+    return CHECKS[check_name].parser.parse(ToolRun(return_code, stdout, report_file, ROOT, ROOT))
 
 
 def project(tmp_path: Path, package: dict, tsconfig: bool = True) -> Path:
@@ -36,12 +34,16 @@ def project(tmp_path: Path, package: dict, tsconfig: bool = True) -> Path:
 
 
 def test_kinds():
-    assert {c.name: c.kind for c in CHECKS.values()} == {"tsc": "static", "eslint": "static", "tests": "tests"}
+    assert {check.name: check.kind for check in CHECKS.values()} == {
+        "tsc": "static",
+        "eslint": "static",
+        "tests": "tests",
+    }
 
 
 def test_tsc_fixture():
-    findings = parse("tsc", stdout=fx("tsc.txt"), rc=1)
-    assert [(f.rule, f.file, f.line, f.level) for f in findings] == [
+    findings = parse("tsc", stdout=fixture_text("tsc.txt"), return_code=1).findings
+    assert [(finding.rule, finding.file, finding.line, finding.level) for finding in findings] == [
         ("TS2322", "src/a.ts", 4, "error"),
         ("TS2345", "src/a.ts", 5, "error"),
     ]
@@ -49,25 +51,26 @@ def test_tsc_fixture():
 
 
 def test_tsc_clean():
-    assert parse("tsc", stdout="", rc=0) == []
+    outcome = parse("tsc", stdout="")
+    assert outcome.is_readable and outcome.findings == ()
 
 
-def test_tsc_garbage_is_tool_failure():
-    with pytest.raises(ValueError):
-        parse("tsc", stdout="error TS5023: Unknown compiler option '--nonsenseflag'.", rc=1)
+def test_tsc_garbage_is_unreadable():
+    outcome = parse("tsc", stdout="error TS5023: Unknown compiler option '--nonsenseflag'.", return_code=1)
+    assert not outcome.is_readable
 
 
 def test_tsc_not_configured_without_tsconfig(tmp_path):
-    assert checks_for(project(tmp_path, {}, tsconfig=False))["tsc"].args is None
+    assert checks_for(project(tmp_path, {}, tsconfig=False))["tsc"].build_arguments is None
 
 
 def test_tsc_configured_with_tsconfig(tmp_path):
-    assert checks_for(project(tmp_path, {}))["tsc"].args(Path("x")) == ["--noEmit", "--pretty", "false"]
+    assert checks_for(project(tmp_path, {}))["tsc"].build_arguments(Path("x")) == ["--noEmit", "--pretty", "false"]
 
 
 def test_eslint_fixture():
-    findings = parse("eslint", stdout=fx("eslint.json"), rc=1)
-    assert [(f.rule, f.level, f.file, f.line) for f in findings] == [
+    findings = parse("eslint", stdout=fixture_text("eslint.json"), return_code=1).findings
+    assert [(finding.rule, finding.level, finding.file, finding.line) for finding in findings] == [
         ("no-var", "warning", "src/b.js", 1),
         ("no-unused-vars", "error", "src/b.js", 1),
         ("no-var", "warning", "src/b.js", 2),
@@ -76,42 +79,47 @@ def test_eslint_fixture():
 
 
 def test_eslint_null_rule_gets_a_name():
-    out = json.dumps([{"filePath": "src/a.ts", "messages": [{"ruleId": None, "severity": 2, "message": "Parsing error", "line": 1}]}])
-    assert parse("eslint", stdout=out, rc=1)[0].rule == "eslint"
+    message = {"ruleId": None, "severity": 2, "message": "Parsing error", "line": 1}
+    output = json.dumps([{"filePath": "src/a.ts", "messages": [message]}])
+    assert parse("eslint", stdout=output, return_code=1).findings[0].rule == "eslint"
 
 
-def test_eslint_garbage_is_tool_failure():
-    with pytest.raises(ValueError):
-        parse("eslint", stdout="Oops! Something went wrong!", rc=2)
+def test_eslint_garbage_is_unreadable():
+    assert not parse("eslint", stdout="Oops! Something went wrong!", return_code=1).is_readable
 
 
-def test_eslint_fatal_exit_is_tool_failure_even_with_json():
-    with pytest.raises(ValueError):
-        parse("eslint", stdout="[]", rc=2)
+def test_eslint_fatal_exit_is_unreadable_even_with_json():
+    assert not parse("eslint", stdout="[]", return_code=2).is_readable
 
 
 def test_tests_uses_vitest(tmp_path):
     check = checks_for(project(tmp_path, {"devDependencies": {"vitest": "1"}}))["tests"]
-    assert check.tool == "vitest" and check.args(Path("r.xml")) == ["run", "--reporter=junit", "--outputFile=r.xml"]
+    assert check.executable == "vitest"
+    assert check.build_arguments(Path("r.xml")) == ["run", "--reporter=junit", "--outputFile=r.xml"]
 
 
 def test_tests_uses_jest(tmp_path):
     check = checks_for(project(tmp_path, {"devDependencies": {"jest": "29"}}))["tests"]
-    assert check.tool == "jest" and check.args(Path("r.json")) == ["--json", "--outputFile=r.json"]
+    assert check.executable == "jest" and check.build_arguments(Path("r.json")) == ["--json", "--outputFile=r.json"]
+
+
+def test_tests_prefers_vitest_when_both_are_declared(tmp_path):
+    package = {"dependencies": {"jest": "29"}, "devDependencies": {"vitest": "1"}}
+    assert checks_for(project(tmp_path, package))["tests"].executable == "vitest"
 
 
 def test_tests_not_configured(tmp_path):
-    assert checks_for(project(tmp_path, {}))["tests"].args is None
+    assert checks_for(project(tmp_path, {}))["tests"].build_arguments is None
 
 
 def test_broken_package_json_means_not_configured(tmp_path):
     write(tmp_path, "package.json", "{ not json")
-    assert checks_for(tmp_path)["tests"].args is None
+    assert checks_for(tmp_path)["tests"].build_arguments is None
 
 
 def test_vitest_fixture():
-    findings = parse("tests", outfile=FIXTURES / "vitest-junit.xml", rc=1)
-    assert [(f.rule, f.level, f.file, f.line) for f in findings] == [
+    findings = parse("tests", report_file=FIXTURES / "vitest-junit.xml", return_code=1).findings
+    assert [(finding.rule, finding.level, finding.file, finding.line) for finding in findings] == [
         ("test-failure", "error", "src/a.test.ts", 5),
         ("test-failure", "error", "src/a.test.ts", 8),
     ]
@@ -119,27 +127,29 @@ def test_vitest_fixture():
 
 
 def test_jest_fixture():
-    findings = parse("tests", outfile=FIXTURES / "jest.json", rc=1)
-    assert [(f.file, f.line) for f in findings] == [("src/a.test.ts", 4), ("src/a.test.ts", None)]
+    findings = parse("tests", report_file=FIXTURES / "jest.json", return_code=1).findings
+    assert [(finding.file, finding.line) for finding in findings] == [("src/a.test.ts", 4), ("src/a.test.ts", None)]
     assert findings[1].message == "add throws: Error: boom"
 
 
 def test_jest_suite_that_cannot_run_is_a_finding(tmp_path):
-    report = write(tmp_path, "r.json", json.dumps({"testResults": [
-        {"name": "src/x.test.ts", "status": "failed", "message": "SyntaxError: bad\n at ...", "assertionResults": []}
-    ]}))
-    findings = parse("tests", outfile=report, rc=1)
+    suite = {
+        "name": "src/x.test.ts",
+        "status": "failed",
+        "message": "SyntaxError: bad\n at ...",
+        "assertionResults": [],
+    }
+    report = write(tmp_path, "r.json", json.dumps({"testResults": [suite]}))
+    findings = parse("tests", report_file=report, return_code=1).findings
     assert findings[0].message == "suite failed to run: SyntaxError: bad"
 
 
-def test_tests_missing_report_is_tool_failure():
-    with pytest.raises(ValueError):
-        parse("tests", rc=1)
+def test_tests_missing_report_is_unreadable():
+    assert not parse("tests", return_code=1).is_readable
 
 
-def test_tests_garbage_report_is_tool_failure(tmp_path):
-    with pytest.raises(ValueError):
-        parse("tests", outfile=write(tmp_path, "r.out", "not a report"), rc=1)
+def test_tests_garbage_report_is_unreadable(tmp_path):
+    assert not parse("tests", report_file=write(tmp_path, "r.out", "not a report"), return_code=1).is_readable
 
 
 def test_registered():

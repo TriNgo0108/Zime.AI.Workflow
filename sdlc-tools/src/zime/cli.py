@@ -1,269 +1,317 @@
 """The `zime` command: the only way pipeline state changes."""
-from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import yaml
 
-from . import experiences, state
-from .adapters.base import default_runner
-from .config import load_config
-from .errors import ZimeError
-from .gitutil import head_commit, is_dirty, repo_root
-from .plan import parse_plan, validate_plan
-from .review import capture_baseline, run_review
+from zime import experiences, state
+from zime.adapters.base import run_subprocess
+from zime.config import load_config
+from zime.errors import ZimeError
+from zime.gitutil import head_commit, is_dirty, repo_root
+from zime.next_action import next_action
+from zime.plan import parse_plan, validate_plan
+from zime.review import capture_baseline, run_review
+from zime.state_store import STATE_FILE, TASKS_DIR, load_state, task_dir, unfinished_tasks
+
+EXIT_OK = 0
+EXIT_REFUSED = 1
+CommandHandler = Callable[[argparse.Namespace], int]
+_SEARCH_FILTERS = ("language", "tool", "path", "rule", "keyword")
 
 
-def _root() -> Path:
+def _find_repo_root() -> Path:
     return repo_root(Path.cwd())
 
 
-def _print_next(st: dict) -> None:
-    print(state.next_action(st))
+def _print_next_action(task_state: dict) -> int:
+    print(next_action(task_state))
+    return EXIT_OK
 
 
-def _read(root: Path, task_id: str, name: str) -> str:
-    path = state.task_dir(root, task_id) / name
+def _read_task_file(root: Path, task_id: str, file_name: str) -> str:
+    path = task_dir(root, task_id) / file_name
     if not path.exists():
-        raise ZimeError(f"{state.TASKS_DIR}/{task_id}/{name} does not exist yet")
+        raise ZimeError(f"{TASKS_DIR}/{task_id}/{file_name} does not exist yet")
     return path.read_text(encoding="utf-8")
 
 
-# --- handlers ---------------------------------------------------------------
-
-def cmd_init(args) -> int:
-    _print_next(state.init_task(_root(), args.id, args.title))
-    return 0
+def _to_yaml(document: dict) -> str:
+    return yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
 
 
-def cmd_show(args) -> int:
-    root = _root()
+# --- command handlers ---------------------------------------------------------
+
+
+def init_command(args: argparse.Namespace) -> int:
+    return _print_next_action(state.init_task(_find_repo_root(), args.id, args.title))
+
+
+def show_command(args: argparse.Namespace) -> int:
+    root = _find_repo_root()
     if args.id:
-        print(yaml.safe_dump(state.load_state(root, args.id), sort_keys=False, allow_unicode=True), end="")
-        return 0
-    base = root / "docs" / "tasks"
-    folders = sorted(p for p in base.iterdir() if (p / state.STATE_FILE).exists()) if base.is_dir() else []
-    if not folders:
+        print(_to_yaml(load_state(root, args.id)), end="")
+        return EXIT_OK
+    tasks_folder = root / "docs" / "tasks"
+    task_folders = (
+        sorted(entry for entry in tasks_folder.iterdir() if (entry / STATE_FILE).exists())
+        if tasks_folder.is_dir()
+        else []
+    )
+    if not task_folders:
         print("no tasks")
-    for folder in folders:
-        try:
-            st = state.load_state(root, folder.name)
-            print(f"{st['id']}  {st['stage']}/{st['status']}  {st['title']}")
-        except ZimeError as exc:
-            print(f"{folder.name}  error: {exc}")
-    return 0
+    for task_folder in task_folders:
+        print(_describe_task(root, task_folder.name))
+    return EXIT_OK
 
 
-def cmd_resume(args) -> int:
-    tasks = state.unfinished(_root())
+def _describe_task(root: Path, task_id: str) -> str:
+    try:
+        task_state = load_state(root, task_id)
+    except ZimeError as error:
+        return f"{task_id}  error: {error}"
+    return f"{task_state['id']}  {task_state['stage']}/{task_state['status']}  {task_state['title']}"
+
+
+def resume_command(_args: argparse.Namespace) -> int:
+    tasks = unfinished_tasks(_find_repo_root())
     if not tasks:
         print("no unfinished tasks")
-    for st in tasks:
-        if "error" in st:
-            print(f"{st['id']}  error: {st['error']}")
+    for task_state in tasks:
+        if "error" in task_state:
+            print(f"{task_state['id']}  error: {task_state['error']}")
         else:
-            print(f"{st['id']}  {st['stage']}/{st['status']}  {state.next_action(st)}")
-    return 0
+            print(f"{task_state['id']}  {task_state['stage']}/{task_state['status']}  {next_action(task_state)}")
+    return EXIT_OK
 
 
-def cmd_next(args) -> int:
-    _print_next(state.load_state(_root(), args.id))
-    return 0
+def next_command(args: argparse.Namespace) -> int:
+    return _print_next_action(load_state(_find_repo_root(), args.id))
 
 
-def cmd_stage_done(args) -> int:
-    _print_next(state.stage_done(_root(), args.id, args.stage))
-    return 0
+def stage_done_command(args: argparse.Namespace) -> int:
+    return _print_next_action(state.stage_done(_find_repo_root(), args.id, args.stage))
 
 
-def cmd_plan_check(args) -> int:
-    root = _root()
-    problems = validate_plan(_read(root, args.id, "plan.md"), _read(root, args.id, "ticket.md"))
-    if problems:
-        print("plan.md is not ready:")
-        for problem in problems:
-            print(f"  - {problem}")
-        return 1
-    print("plan ok")
-    return 0
+def plan_check_command(args: argparse.Namespace) -> int:
+    root = _find_repo_root()
+    problems = validate_plan(
+        _read_task_file(root, args.id, state.PLAN_FILE), _read_task_file(root, args.id, state.TICKET_FILE)
+    )
+    if not problems:
+        print("plan ok")
+        return EXIT_OK
+    print(f"{state.PLAN_FILE} is not ready:")
+    for problem in problems:
+        print(f"  - {problem}")
+    return EXIT_REFUSED
 
 
-def cmd_plan_approve(args) -> int:
-    root = _root()
-    st = state.load_state(root, args.id)
-    if st["stage"] != "plan" or st["status"] != "awaiting-approval":
+def plan_approve_command(args: argparse.Namespace) -> int:
+    root = _find_repo_root()
+    task_state = load_state(root, args.id)
+    if task_state["stage"] != "plan" or task_state["status"] != "awaiting-approval":
         raise ZimeError(
-            f"only a plan in status awaiting-approval can be approved; task is at {st['stage']}/{st['status']}"
+            f"only a plan in status awaiting-approval can be approved; "
+            f"task is at {task_state['stage']}/{task_state['status']}"
         )
     # The baseline and the starting commit must describe the same code, so
     # nothing outside the task folders may be uncommitted at approval.
-    dirty = is_dirty(root, (f"{state.TASKS_DIR}/",))
-    if dirty:
-        raise ZimeError("commit or stash these changes before approving the plan: " + ", ".join(dirty))
-    plan_text = _read(root, args.id, "plan.md")
-    problems = validate_plan(plan_text, _read(root, args.id, "ticket.md"))
+    uncommitted = is_dirty(root, (f"{TASKS_DIR}/",))
+    if uncommitted:
+        raise ZimeError("commit or stash these changes before approving the plan: " + ", ".join(uncommitted))
+
+    plan_text = _read_task_file(root, args.id, state.PLAN_FILE)
+    problems = validate_plan(plan_text, _read_task_file(root, args.id, state.TICKET_FILE))
     if problems:
-        raise ZimeError("plan.md changed and is no longer valid:\n  - " + "\n  - ".join(problems))
+        raise ZimeError(f"{state.PLAN_FILE} changed and is no longer valid:\n  - " + "\n  - ".join(problems))
     steps = parse_plan(plan_text)
     # Baseline first: a missing tool must leave the task awaiting approval.
-    capture_baseline(root, args.id, steps, load_config(root), runner=default_runner)
-    _print_next(state.approve_plan(root, args.id, head_commit(root), steps))
-    return 0
+    capture_baseline(root, args.id, steps, load_config(root), runner=run_subprocess)
+    return _print_next_action(state.approve_plan(root, args.id, head_commit(root), steps))
 
 
-def cmd_step_start(args) -> int:
-    _print_next(state.step_start(_root(), args.id, args.step))
-    return 0
+def step_start_command(args: argparse.Namespace) -> int:
+    return _print_next_action(state.step_start(_find_repo_root(), args.id, args.step))
 
 
-def cmd_step_submit(args) -> int:
-    _print_next(state.step_submit(_root(), args.id, args.step))
-    return 0
+def step_submit_command(args: argparse.Namespace) -> int:
+    return _print_next_action(state.step_submit(_find_repo_root(), args.id, args.step))
 
 
-def cmd_step_verdict(args) -> int:
-    root = _root()
-    _print_next(state.step_verdict(root, args.id, args.step, args.verdict, load_config(root)))
-    return 0
+def step_verdict_command(args: argparse.Namespace) -> int:
+    root = _find_repo_root()
+    return _print_next_action(state.step_verdict(root, args.id, args.step, args.verdict, load_config(root)))
 
 
-def cmd_step_add(args) -> int:
-    _print_next(state.step_add(_root(), args.id, args.name, args.scope, args.checks))
-    return 0
+def step_add_command(args: argparse.Namespace) -> int:
+    return _print_next_action(state.step_add(_find_repo_root(), args.id, args.name, args.scope, args.checks))
 
 
-def cmd_final_start(args) -> int:
-    _print_next(state.final_start(_root(), args.id))
-    return 0
+def final_start_command(args: argparse.Namespace) -> int:
+    return _print_next_action(state.final_start(_find_repo_root(), args.id))
 
 
-def cmd_final_verdict(args) -> int:
-    root = _root()
-    _print_next(state.final_verdict(root, args.id, args.verdict, load_config(root)))
-    return 0
+def final_verdict_command(args: argparse.Namespace) -> int:
+    root = _find_repo_root()
+    return _print_next_action(state.final_verdict(root, args.id, args.verdict, load_config(root)))
 
 
-def cmd_unblock(args) -> int:
-    _print_next(state.unblock(_root(), args.id, args.reset_attempts))
-    return 0
+def unblock_command(args: argparse.Namespace) -> int:
+    return _print_next_action(state.unblock(_find_repo_root(), args.id, args.reset_attempts))
 
 
-def cmd_review(args) -> int:
-    root = _root()
-    summary = run_review(root, args.id, args.target, load_config(root), runner=default_runner)
-    print(yaml.safe_dump(summary, sort_keys=False, allow_unicode=True), end="")
-    return 0
+def review_command(args: argparse.Namespace) -> int:
+    root = _find_repo_root()
+    summary = run_review(root, args.id, args.target, load_config(root), runner=run_subprocess)
+    print(_to_yaml(summary), end="")
+    return EXIT_OK
 
 
-def cmd_exp_search(args) -> int:
-    root = _root()
-    matches, skipped = experiences.search(
-        root, args.stage, args.language, args.tool, args.path, args.rule, args.keyword,
-        load_config(root).experiences_per_dispatch,
+def experience_search_command(args: argparse.Namespace) -> int:
+    root = _find_repo_root()
+    query = experiences.ExperienceQuery(
+        stages=tuple(args.stage),
+        languages=tuple(args.language),
+        tools=tuple(args.tool),
+        paths=tuple(args.path),
+        rules=tuple(args.rule),
+        keywords=tuple(args.keyword),
     )
-    for name in skipped:
-        print(f"zime: skipped malformed experience {experiences.EXPERIENCES_DIR}/{name}", file=sys.stderr)
-    if not matches:
+    result = experiences.search(root, query, load_config(root).experiences_per_dispatch)
+    for file_name in result.malformed_files:
+        print(f"zime: skipped malformed experience {experiences.EXPERIENCES_DIR}/{file_name}", file=sys.stderr)
+    if not result.matches:
         print("no experience match")
-    for entry in matches:
-        print(experiences.render_match(entry))
-    return 0
+    for experience in result.matches:
+        print(experiences.render_match(experience))
+    return EXIT_OK
 
 
-def cmd_exp_add(args) -> int:
-    root = _root()
-    path = experiences.add(root, args.id, Path(args.file), update=args.update)
-    print(path.relative_to(root).as_posix())
-    return 0
+def experience_add_command(args: argparse.Namespace) -> int:
+    root = _find_repo_root()
+    entry_path = experiences.add(root, args.id, Path(args.file), update=args.update)
+    print(entry_path.relative_to(root).as_posix())
+    return EXIT_OK
 
 
-def cmd_mcp(args) -> int:
-    from . import server  # imported here so the CLI works without starting MCP machinery
+def mcp_command(_args: argparse.Namespace) -> int:
+    # Imported here so the other commands do not load the MCP machinery.
+    from zime import server  # noqa: PLC0415
 
     server.main()
-    return 0
+    return EXIT_OK
 
 
-# --- parser -----------------------------------------------------------------
+# --- parser -------------------------------------------------------------------
+
+
+def _add_command(
+    subcommands: argparse._SubParsersAction, name: str, handler: CommandHandler, help_text: str
+) -> argparse.ArgumentParser:
+    command_parser = subcommands.add_parser(name, help=help_text)
+    command_parser.set_defaults(handler=handler)
+    return command_parser
+
+
+def _add_group(subcommands: argparse._SubParsersAction, name: str, help_text: str) -> argparse._SubParsersAction:
+    return subcommands.add_parser(name, help=help_text).add_subparsers(dest="action", required=True)
+
+
+def _add_task_commands(subcommands: argparse._SubParsersAction) -> None:
+    init_parser = _add_command(subcommands, "init", init_command, "create a task")
+    init_parser.add_argument("id")
+    init_parser.add_argument("--title", required=True)
+
+    show_parser = _add_command(subcommands, "show", show_command, "print one task's state, or list all tasks")
+    show_parser.add_argument("id", nargs="?")
+
+    _add_command(subcommands, "resume", resume_command, "list unfinished tasks with their next action")
+    _add_command(subcommands, "next", next_command, "print the next action for a task").add_argument("id")
+
+    unblock_parser = _add_command(
+        subcommands, "unblock", unblock_command, "resume a blocked task after the human decides"
+    )
+    unblock_parser.add_argument("id")
+    unblock_parser.add_argument("--reset-attempts", action="store_true")
+
+
+def _add_stage_and_plan_commands(subcommands: argparse._SubParsersAction) -> None:
+    stage_commands = _add_group(subcommands, "stage", "finish intake, research or plan")
+    stage_done_parser = _add_command(stage_commands, "done", stage_done_command, "mark a stage finished")
+    stage_done_parser.add_argument("id")
+    stage_done_parser.add_argument("stage")
+
+    plan_commands = _add_group(subcommands, "plan", "check or approve the plan")
+    _add_command(plan_commands, "check", plan_check_command, "validate plan.md").add_argument("id")
+    _add_command(
+        plan_commands, "approve", plan_approve_command, "record human approval, capture the baseline, import the steps"
+    ).add_argument("id")
+
+
+def _add_step_commands(subcommands: argparse._SubParsersAction) -> None:
+    step_commands = _add_group(subcommands, "step", "move a step")
+    for name, handler, help_text in (
+        ("start", step_start_command, "begin a pending step"),
+        ("submit", step_submit_command, "submit the current commit for review"),
+    ):
+        step_parser = _add_command(step_commands, name, handler, help_text)
+        step_parser.add_argument("id")
+        step_parser.add_argument("step", type=int)
+
+    verdict_parser = _add_command(step_commands, "verdict", step_verdict_command, "record the reviewer's verdict")
+    verdict_parser.add_argument("id")
+    verdict_parser.add_argument("step", type=int)
+    verdict_parser.add_argument("verdict", choices=state.VERDICTS)
+
+    add_parser = _add_command(step_commands, "add", step_add_command, "add a fix step after a failed final review")
+    add_parser.add_argument("id")
+    add_parser.add_argument("--name", required=True)
+    add_parser.add_argument("--scope", nargs="+", required=True)
+    add_parser.add_argument("--checks", nargs="+", default=["static", "tests"])
+
+
+def _add_review_commands(subcommands: argparse._SubParsersAction) -> None:
+    final_commands = _add_group(subcommands, "final", "move the final review")
+    _add_command(final_commands, "start", final_start_command, "start the final review").add_argument("id")
+    final_verdict_parser = _add_command(final_commands, "verdict", final_verdict_command, "record the final verdict")
+    final_verdict_parser.add_argument("id")
+    final_verdict_parser.add_argument("verdict", choices=state.VERDICTS)
+
+    review_parser = _add_command(
+        subcommands, "review", review_command, "run the review for a step or 'final' and print the summary"
+    )
+    review_parser.add_argument("id")
+    review_parser.add_argument("target")
+
+
+def _add_experience_commands(subcommands: argparse._SubParsersAction) -> None:
+    experience_commands = _add_group(subcommands, "exp", "experiences")
+    search_parser = _add_command(
+        experience_commands, "search", experience_search_command, "find experiences by metadata"
+    )
+    search_parser.add_argument("--stage", nargs="+", required=True, choices=experiences.EXP_STAGES)
+    for filter_name in _SEARCH_FILTERS:
+        search_parser.add_argument(f"--{filter_name}", nargs="+", default=[])
+
+    add_parser = _add_command(experience_commands, "add", experience_add_command, "add an experience from a draft file")
+    add_parser.add_argument("id")
+    add_parser.add_argument("--file", required=True)
+    add_parser.add_argument("--update", action="store_true")
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="zime", description="Zime SDLC pipeline: guarded task state and review.")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    def add(parent, name, handler, help_text):
-        p = parent.add_parser(name, help=help_text)
-        p.set_defaults(handler=handler)
-        return p
-
-    p = add(sub, "init", cmd_init, "create a task")
-    p.add_argument("id")
-    p.add_argument("--title", required=True)
-
-    p = add(sub, "show", cmd_show, "print one task's state, or list all tasks")
-    p.add_argument("id", nargs="?")
-
-    add(sub, "resume", cmd_resume, "list unfinished tasks with their next action")
-
-    p = add(sub, "next", cmd_next, "print the next action for a task")
-    p.add_argument("id")
-
-    stage = sub.add_parser("stage", help="finish intake, research or plan").add_subparsers(dest="action", required=True)
-    p = add(stage, "done", cmd_stage_done, "mark a stage finished")
-    p.add_argument("id")
-    p.add_argument("stage")
-
-    plan = sub.add_parser("plan", help="check or approve the plan").add_subparsers(dest="action", required=True)
-    p = add(plan, "check", cmd_plan_check, "validate plan.md")
-    p.add_argument("id")
-    p = add(plan, "approve", cmd_plan_approve, "record human approval, capture the baseline, import the steps")
-    p.add_argument("id")
-
-    step = sub.add_parser("step", help="move a step").add_subparsers(dest="action", required=True)
-    for name, handler, help_text in (
-        ("start", cmd_step_start, "begin a pending step"),
-        ("submit", cmd_step_submit, "submit the current commit for review"),
-    ):
-        p = add(step, name, handler, help_text)
-        p.add_argument("id")
-        p.add_argument("step", type=int)
-    p = add(step, "verdict", cmd_step_verdict, "record the reviewer's verdict")
-    p.add_argument("id")
-    p.add_argument("step", type=int)
-    p.add_argument("verdict", choices=state.VERDICTS)
-    p = add(step, "add", cmd_step_add, "add a fix step after a failed final review")
-    p.add_argument("id")
-    p.add_argument("--name", required=True)
-    p.add_argument("--scope", nargs="+", required=True)
-    p.add_argument("--checks", nargs="+", default=["static", "tests"])
-
-    final = sub.add_parser("final", help="move the final review").add_subparsers(dest="action", required=True)
-    p = add(final, "start", cmd_final_start, "start the final review")
-    p.add_argument("id")
-    p = add(final, "verdict", cmd_final_verdict, "record the final verdict")
-    p.add_argument("id")
-    p.add_argument("verdict", choices=state.VERDICTS)
-
-    p = add(sub, "unblock", cmd_unblock, "resume a blocked task after the human decides")
-    p.add_argument("id")
-    p.add_argument("--reset-attempts", action="store_true")
-
-    p = add(sub, "review", cmd_review, "run the review for a step or 'final' and print the summary")
-    p.add_argument("id")
-    p.add_argument("target")
-
-    exp = sub.add_parser("exp", help="experiences").add_subparsers(dest="action", required=True)
-    p = add(exp, "search", cmd_exp_search, "find experiences by metadata")
-    p.add_argument("--stage", nargs="+", required=True, choices=experiences.EXP_STAGES)
-    for flag in ("language", "tool", "path", "rule", "keyword"):
-        p.add_argument(f"--{flag}", nargs="+", default=[])
-    p = add(exp, "add", cmd_exp_add, "add an experience from a draft file")
-    p.add_argument("id")
-    p.add_argument("--file", required=True)
-    p.add_argument("--update", action="store_true")
-
-    add(sub, "mcp", cmd_mcp, "run the sdlc MCP server on stdio")
+    subcommands = parser.add_subparsers(dest="command", required=True)
+    _add_task_commands(subcommands)
+    _add_stage_and_plan_commands(subcommands)
+    _add_step_commands(subcommands)
+    _add_review_commands(subcommands)
+    _add_experience_commands(subcommands)
+    _add_command(subcommands, "mcp", mcp_command, "run the sdlc MCP server on stdio")
     return parser
 
 
@@ -274,9 +322,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.handler(args)
-    except ZimeError as exc:
-        print(f"zime: {exc}", file=sys.stderr)
-        return 1
+    except ZimeError as error:
+        print(f"zime: {error}", file=sys.stderr)
+        return EXIT_REFUSED
 
 
 if __name__ == "__main__":

@@ -1,15 +1,20 @@
-from __future__ import annotations
+"""Reading and validating `ticket.md` and `plan.md`."""
 
 import fnmatch
 import re
 from dataclasses import dataclass, field
 
-import yaml
+from zime.errors import ZimeError
+from zime.front_matter import split_front_matter
 
-from .errors import ZimeError
+STATIC_CHECKS = "static"
+TEST_CHECKS = "tests"
+CHECK_KINDS = (STATIC_CHECKS, TEST_CHECKS)
+PLAN_DOCUMENT = "plan.md"
+DONE_WHEN_MARKER = "Done when:"
+NO_TESTS_MARKER = "No tests because:"
 
-CHECK_KINDS = ("static", "tests")
-_AC_LINE = re.compile(r"^- (AC-\d+):", re.MULTILINE)
+_ACCEPTANCE_CRITERION_LINE = re.compile(r"^- (AC-\d+):", re.MULTILINE)
 _STEP_HEADING = re.compile(r"^#{1,6}\s*Step\s+(\d+)\b.*$", re.MULTILINE)
 
 
@@ -23,112 +28,109 @@ class PlanStep:
 
 
 def parse_ticket_acs(ticket_text: str) -> list[str]:
-    return _AC_LINE.findall(ticket_text)
-
-
-def _split(plan_text: str) -> tuple[dict, str]:
-    lines = plan_text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        raise ZimeError("plan.md must start with YAML front matter between two '---' lines")
-    try:
-        end = next(i for i, line in enumerate(lines[1:], 1) if line.strip() == "---")
-    except StopIteration:
-        raise ZimeError("plan.md front matter is not closed with a '---' line") from None
-    try:
-        meta = yaml.safe_load("\n".join(lines[1:end]))
-    except yaml.YAMLError as exc:
-        raise ZimeError(f"plan.md front matter is not valid YAML: {exc}") from exc
-    if not isinstance(meta, dict):
-        raise ZimeError("plan.md front matter must be a mapping with a 'steps' list")
-    return meta, "\n".join(lines[end + 1 :])
-
-
-def _str_list(value: object) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [str(v) for v in value]
+    """Acceptance criterion ids, from lines such as '- AC-1: ...'."""
+    return _ACCEPTANCE_CRITERION_LINE.findall(ticket_text)
 
 
 def parse_plan(plan_text: str) -> list[PlanStep]:
-    """Read the steps from the front matter. Missing fields become empty; validate_plan reports them."""
-    meta, _ = _split(plan_text)
-    raw_steps = meta.get("steps")
-    if not isinstance(raw_steps, list):
-        raise ZimeError("plan.md front matter must have a 'steps' list")
-    steps: list[PlanStep] = []
-    for raw in raw_steps:
-        if not isinstance(raw, dict):
-            raise ZimeError("plan.md front matter: every step must be a mapping")
-        step_id = raw.get("id")
-        steps.append(
-            PlanStep(
-                id=step_id if isinstance(step_id, int) and not isinstance(step_id, bool) else 0,
-                name=str(raw.get("name") or "").strip(),
-                scope=_str_list(raw.get("scope")),
-                checks=_str_list(raw["checks"]) if "checks" in raw else list(CHECK_KINDS),
-                covers=_str_list(raw.get("covers")),
-            )
-        )
-    return steps
+    """Read the steps from the front matter.
 
-
-def _sections(body: str) -> dict[int, str]:
-    matches = list(_STEP_HEADING.finditer(body))
-    sections: dict[int, str] = {}
-    for i, match in enumerate(matches):
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
-        sections.setdefault(int(match.group(1)), body[match.end() : end])
-    return sections
+    Missing fields become empty values; `validate_plan` reports them.
+    """
+    raw_steps = split_front_matter(plan_text, PLAN_DOCUMENT).metadata.get("steps")
+    if not isinstance(raw_steps, list) or not all(isinstance(raw_step, dict) for raw_step in raw_steps):
+        raise ZimeError(f"{PLAN_DOCUMENT} front matter must have a 'steps' list of mappings")
+    return [_to_plan_step(raw_step) for raw_step in raw_steps]
 
 
 def validate_plan(plan_text: str, ticket_text: str) -> list[str]:
     """Human-readable problems. An empty list means the plan is valid."""
     steps = parse_plan(plan_text)
-    _, body = _split(plan_text)
-    problems: list[str] = []
     if not steps:
         return ["plan has no steps"]
 
-    ids = [s.id for s in steps]
-    if ids != list(range(1, len(steps) + 1)):
-        problems.append(f"step ids must be 1..{len(steps)} in order, got {ids}")
+    problems: list[str] = []
+    step_ids = [step.id for step in steps]
+    expected_ids = list(range(1, len(steps) + 1))
+    if step_ids != expected_ids:
+        problems.append(f"step ids must be 1..{len(steps)} in order, got {step_ids}")
 
-    sections = _sections(body)
-    acs = parse_ticket_acs(ticket_text)
-    covered: set[str] = set()
+    ticket_criteria = parse_ticket_acs(ticket_text)
+    step_sections = _step_sections(split_front_matter(plan_text, PLAN_DOCUMENT).body)
     for position, step in enumerate(steps, 1):
         label = f"step {step.id or position}"
-        if not step.name:
-            problems.append(f"{label}: name is missing")
-        if not step.scope:
-            problems.append(f"{label}: scope is empty; list the files this step may change")
-        unknown = [c for c in step.checks if c not in CHECK_KINDS]
-        if unknown:
-            problems.append(f"{label}: unknown checks {unknown}; allowed: {list(CHECK_KINDS)}")
-        if "static" not in step.checks:
-            problems.append(f"{label}: checks must include 'static'")
-        for ac in step.covers:
-            if ac in acs:
-                covered.add(ac)
-            else:
-                problems.append(f"{label}: covers {ac}, which is not in the ticket")
+        problems += _field_problems(step, label)
+        problems += _coverage_problems(step, label, ticket_criteria)
+        problems += _section_problems(step, label, step_sections.get(step.id))
 
-        section = sections.get(step.id)
-        if section is None:
-            problems.append(f"{label}: no '## Step {step.id}' section in the plan body")
-            continue
-        if "Done when:" not in section:
-            problems.append(f"{label}: section 'Step {step.id}' has no 'Done when:' line")
-        if "tests" not in step.checks and "No tests because:" not in section:
-            problems.append(
-                f"{label}: checks omit 'tests', so section 'Step {step.id}' needs a 'No tests because:' line"
-            )
-
-    for ac in acs:
-        if ac not in covered:
-            problems.append(f"{ac} is not covered by any step")
+    covered_criteria = {criterion for step in steps for criterion in step.covers}
+    problems += [
+        f"{criterion} is not covered by any step" for criterion in ticket_criteria if criterion not in covered_criteria
+    ]
     return problems
 
 
 def scope_matches(path: str, scope: list[str]) -> bool:
+    """True when the path is one of the scope entries or matches one as a glob."""
     return any(path == entry or fnmatch.fnmatchcase(path, entry) for entry in scope)
+
+
+def _to_plan_step(raw_step: dict) -> PlanStep:
+    step_id = raw_step.get("id")
+    is_whole_number = isinstance(step_id, int) and not isinstance(step_id, bool)
+    return PlanStep(
+        id=step_id if is_whole_number else 0,
+        name=str(raw_step.get("name") or "").strip(),
+        scope=_text_list(raw_step.get("scope")),
+        checks=_text_list(raw_step["checks"]) if "checks" in raw_step else list(CHECK_KINDS),
+        covers=_text_list(raw_step.get("covers")),
+    )
+
+
+def _text_list(value: object) -> list[str]:
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
+def _step_sections(plan_body: str) -> dict[int, str]:
+    """The text under each '## Step <id>' heading, up to the next step heading."""
+    headings = list(_STEP_HEADING.finditer(plan_body))
+    sections: dict[int, str] = {}
+    for index, heading in enumerate(headings):
+        section_end = headings[index + 1].start() if index + 1 < len(headings) else len(plan_body)
+        sections.setdefault(int(heading.group(1)), plan_body[heading.end() : section_end])
+    return sections
+
+
+def _field_problems(step: PlanStep, label: str) -> list[str]:
+    problems = []
+    if not step.name:
+        problems.append(f"{label}: name is missing")
+    if not step.scope:
+        problems.append(f"{label}: scope is empty; list the files this step may change")
+    unknown_checks = [check for check in step.checks if check not in CHECK_KINDS]
+    if unknown_checks:
+        problems.append(f"{label}: unknown checks {unknown_checks}; allowed: {list(CHECK_KINDS)}")
+    if STATIC_CHECKS not in step.checks:
+        problems.append(f"{label}: checks must include '{STATIC_CHECKS}'")
+    return problems
+
+
+def _coverage_problems(step: PlanStep, label: str, ticket_criteria: list[str]) -> list[str]:
+    return [
+        f"{label}: covers {criterion}, which is not in the ticket"
+        for criterion in step.covers
+        if criterion not in ticket_criteria
+    ]
+
+
+def _section_problems(step: PlanStep, label: str, section: str | None) -> list[str]:
+    if section is None:
+        return [f"{label}: no '## Step {step.id}' section in the plan body"]
+    problems = []
+    if DONE_WHEN_MARKER not in section:
+        problems.append(f"{label}: section 'Step {step.id}' has no '{DONE_WHEN_MARKER}' line")
+    if TEST_CHECKS not in step.checks and NO_TESTS_MARKER not in section:
+        problems.append(
+            f"{label}: checks omit '{TEST_CHECKS}', so section 'Step {step.id}' needs a '{NO_TESTS_MARKER}' line"
+        )
+    return problems

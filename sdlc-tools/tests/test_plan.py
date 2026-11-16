@@ -54,7 +54,7 @@ def test_empty_scope():
 
 
 def test_missing_section():
-    assert any("Step 2" in p for p in validate_plan(GOOD.split("## Step 2")[0], TICKET))
+    assert any("Step 2" in p for p in validate_plan(GOOD.split("## Step 2", maxsplit=1)[0], TICKET))
 
 
 def test_missing_done_when():

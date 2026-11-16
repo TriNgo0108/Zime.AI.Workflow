@@ -2,17 +2,18 @@ import json
 
 import pytest
 import yaml
-from conftest import commit, write
-from fakes import make_runner, pyright_out, ruff_out, tools  # noqa: F401  (tools is a fixture)
-from helpers import PLAN, T, fake_review, implementing
 
+from conftest import commit, write
+from fakes import make_runner, pyright_out, ruff_out
+from helpers import PLAN, T, fake_review, implementing
 from zime.config import Config
 from zime.errors import ZimeError
 from zime.gitutil import head_commit
 from zime.plan import parse_plan
 from zime.review import capture_baseline, run_review
 from zime.sarif import Finding, build_sarif
-from zime.state import final_start, load_state, step_start, step_submit, step_verdict
+from zime.state import final_start, step_start, step_submit, step_verdict
+from zime.state_store import load_state
 
 CFG = Config()
 CLEAN = make_runner()
@@ -70,7 +71,7 @@ def test_saved_sarif_is_valid_shape(ready):
     run_review(ready, "t1", "1", CFG, runner=ONE_ERROR)
     sarif = json.loads((ready / T / "reviews/step-1-attempt-0.sarif").read_text(encoding="utf-8"))
     assert sarif["version"] == "2.1.0"
-    result = [r for run in sarif["runs"] for r in run["results"]][0]
+    result = next(result for run in sarif["runs"] for result in run["results"])
     assert result["baselineState"] == "new" and result["ruleId"] == "reportArgumentType"
 
 
@@ -84,7 +85,14 @@ def test_new_error_blocks_and_refuses_approval(ready):
     s = run_review(ready, "t1", "1", CFG, runner=ONE_ERROR)
     assert s["blocking"] == 1 and s["counts"] == {"new_errors": 1, "new_warnings": 0, "unchanged": 0}
     assert s["rows"] == [
-        {"check": "pyright", "rule": "reportArgumentType", "level": "error", "file": "src/csv.py", "line": 3, "message": "bad argument"}
+        {
+            "check": "pyright",
+            "rule": "reportArgumentType",
+            "level": "error",
+            "file": "src/csv.py",
+            "line": 3,
+            "message": "bad argument",
+        }
     ]
     write(ready, f"{T}/reviews/step-1-attempt-0.md", "APPROVE")
     with pytest.raises(ZimeError, match="1 blocking"):
@@ -270,7 +278,9 @@ STEPS = parse_plan(PLAN)
 def test_baseline_written(repo, tools):
     write(repo, "pyproject.toml", "")
     write(repo, f"{T}/x", "")
-    path = capture_baseline(repo, "t1", STEPS, CFG, runner=make_runner(ruff=ruff_out(("F401", "error", "src/a.py", 1, "unused"))))
+    path = capture_baseline(
+        repo, "t1", STEPS, CFG, runner=make_runner(ruff=ruff_out(("F401", "error", "src/a.py", 1, "unused")))
+    )
     assert path == repo / T / "baseline.sarif"
     sarif = json.loads(path.read_text(encoding="utf-8"))
     assert [r["tool"]["driver"]["name"] for r in sarif["runs"]] == ["ruff", "pyright", "pytest"]
