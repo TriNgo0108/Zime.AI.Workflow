@@ -1,0 +1,52 @@
+{
+  "numFailedTests": 2,
+  "numPassedTests": 1,
+  "numTotalTests": 3,
+  "success": false,
+  "testResults": [
+    {
+      "name": "C:\\work\\proj\\src\\a.test.ts",
+      "status": "failed",
+      "message": "",
+      "assertionResults": [
+        {
+          "ancestorTitles": [
+            "add"
+          ],
+          "fullName": "add adds",
+          "title": "adds",
+          "status": "failed",
+          "location": {
+            "column": 3,
+            "line": 4
+          },
+          "failureMessages": [
+            "Error: expect(received).toBe(expected) // Object.is equality\n\nExpected: 4\nReceived: 3\n    at Object.<anonymous> (C:\\work\\proj\\src\\a.test.ts:5:21)"
+          ]
+        },
+        {
+          "ancestorTitles": [
+            "add"
+          ],
+          "fullName": "add throws",
+          "title": "throws",
+          "status": "failed",
+          "location": null,
+          "failureMessages": [
+            "Error: boom\n    at Object.<anonymous> (C:\\work\\proj\\src\\a.test.ts:8:9)"
+          ]
+        },
+        {
+          "ancestorTitles": [
+            "add"
+          ],
+          "fullName": "add ok",
+          "title": "ok",
+          "status": "passed",
+          "location": null,
+          "failureMessages": []
+        }
+      ]
+    }
+  ]
+}

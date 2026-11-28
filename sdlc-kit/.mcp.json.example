@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sdlc": {
+      "command": "zime",
+      "args": ["mcp"]
+    }
+  }
+}

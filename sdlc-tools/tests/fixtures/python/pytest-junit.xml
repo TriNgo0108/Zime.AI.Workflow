@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="3" time="0.068" timestamp="2026-11-16T21:14:25.259778+07:00" hostname="host"><testcase classname="tests.test_a" name="test_one" file="tests\test_a.py" line="0" time="0.001"><failure message="assert 1 == 2">def test_one():
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+tests\test_a.py:2: AssertionError</failure></testcase><testcase classname="tests.test_a" name="test_two" file="tests\test_a.py" line="4" time="0.000"><failure message="ValueError: boom">def test_two():
+&gt;       raise ValueError("boom")
+E       ValueError: boom
+
+tests\test_a.py:6: ValueError</failure></testcase><testcase classname="tests.test_a" name="test_ok" file="tests\test_a.py" line="8" time="0.000" /></testsuite></testsuites>
