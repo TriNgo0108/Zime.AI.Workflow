@@ -1,6 +1,6 @@
 ---
 name: experiences
-description: How the SDLC pipeline learns from its own runs. Covers when the orchestrator searches past experiences and attaches them to a dispatch, and when and how it writes a new one. Use at the plan stage, before each implementer dispatch, on every failed review, and when a task closes or becomes blocked.
+description: How the SDLC pipeline learns from its own runs. Covers when the orchestrator searches past experiences and attaches them to a dispatch, and when and how it writes a new one. Use at the plan stage, before each implementer dispatch, on every failed review, when a task closes or becomes blocked, and whenever the human reports that work the pipeline delivered does not behave as reported (a feature that does nothing, a fix that does not fix), including after the task has closed.
 ---
 
 # Experiences
@@ -52,20 +52,55 @@ Write an experience only when the session met one of these three triggers.
 
 | Trigger | It fired when | Evidence the command checks |
 |---|---|---|
-| `surprise` | The code or a tool behaved differently from what the research or the plan said: the implementer reported a Deviation, or the reviewer found a plan mismatch or a handoff mismatch. | The verdict or report file that records it. |
+| `surprise` | The code, a tool or the delivered work behaved differently from what the research, the plan or a report said: the implementer reported a Deviation; the reviewer found a plan mismatch, a handoff mismatch or report drift (`## Ran` claims something works that the results show does not); or the human found a defect in work the pipeline had approved (see *Escaped defects*). | The verdict, report or defect file that records it. |
 | `repeated-failure` | A step failed review 3 times and the task was blocked at the fix cap, or the final review was blocked at its round cap. | The task history shows the block. |
 | `tool` | A check could not run: `tool-missing`, `timeout`, `not-configured` or `tool-failure`. | A saved review summary shows that status. |
 
 If a tool ran but its output was wrong or misleading, that is a `surprise`.
 
+### Escaped defects
+
+A defect has escaped when every check and review passed and the work still
+does not do what the reports said: a new tab that does not render, a button
+that does nothing, a page that only works with a warm cache. It counts as a
+`surprise` however small the fix turned out to be, and it is the most useful
+kind of entry, because it shows where the pipeline's verification is blind.
+
+The lesson is almost always about verification, not about the code: what the
+step's `Done when` or the implementer's `## Ran` should have exercised so the
+defect would have shown up. Set `stage` to `plan` when the step's `Done when`
+could not have caught it, and to `implement` when it could have but the check
+was not run.
+
+The evidence is the defect file the orchestrator writes when the human
+reports it (`docs/tasks/<id>/defects/<n>.md`, see the `sdlc-orchestrator`
+skill). Write the entry once the fix is in and the cause is known; a lesson
+written before then is a guess.
+
 **These do not count:**
 
-- a step that needed one or two ordinary fix attempts and then passed
+- a step that needed one or two ordinary fix attempts and then passed, when
+  no report had claimed that the broken part worked
 - a task that went as planned
 - a general observation about the codebase with no incident behind it
 - anything already covered by an existing entry (update that one instead)
 
 No trigger, no entry.
+
+## Recording a trigger when it fires
+
+Triggers fire in the middle of a task, but the entry is written later, often
+in another session that does not remember what happened. So the moment a
+trigger fires, append one line to `docs/tasks/<id>/experience-triggers.md`:
+
+```
+- surprise — step 2: reviewer found report drift — docs/tasks/<id>/reviews/step-2-attempt-0.md
+```
+
+Use the trigger name, where it fired, one clause on what happened, and the
+evidence file. At close, this file decides whether an entry is owed, not
+memory: every line in it needs an entry, or an existing entry refined, or a
+note in `report.md` saying why it was not worth one.
 
 ## The entry format
 
@@ -123,14 +158,15 @@ language matches every task in that language.
 
 ## Writing procedure
 
-Write at close, or when a task becomes blocked. Not in the middle of a fix
-loop.
+Write at close, when a task becomes blocked, or once an escaped defect is
+fixed. Not in the middle of a fix loop.
 
-1. Search first, with the tools, rules and paths of the new lesson. If an
+1. Read `docs/tasks/<id>/experience-triggers.md`. Each line is a lesson owed.
+2. Search first, with the tools, rules and paths of the new lesson. If an
    existing entry covers it, refine that entry instead of adding another.
-2. Write the draft to `docs/tasks/<id>/experience-draft.md`.
-3. Run `zime exp add <id> --file docs/tasks/<id>/experience-draft.md`.
+3. Write the draft to `docs/tasks/<id>/experience-draft.md`.
+4. Run `zime exp add <id> --file docs/tasks/<id>/experience-draft.md`.
    To refine an existing entry, keep its slug and add `--update`.
-4. If the command refuses, read why. A missing trigger means the lesson has
+5. If the command refuses, read why. A missing trigger means the lesson has
    no incident behind it: do not write it.
-5. Commit the new entry with the task.
+6. Commit the new entry with the task.
