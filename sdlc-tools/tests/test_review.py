@@ -283,8 +283,15 @@ def test_baseline_written(repo, tools):
     )
     assert path == repo / T / "baseline.sarif"
     sarif = json.loads(path.read_text(encoding="utf-8"))
-    assert [r["tool"]["driver"]["name"] for r in sarif["runs"]] == ["ruff", "pyright", "pytest"]
+    assert [r["tool"]["driver"]["name"] for r in sarif["runs"]] == ["ruff", "pyright"]
     assert sarif["runs"][0]["results"][0]["ruleId"] == "F401"
+
+
+def test_baseline_skips_tests(repo, tools):
+    write(repo, "pyproject.toml", "")
+    tools.add("pytest")  # the test runner is missing, but the baseline never asks for it
+    sarif = json.loads(capture_baseline(repo, "t1", STEPS, CFG, runner=CLEAN).read_text(encoding="utf-8"))
+    assert "pytest" not in [r["tool"]["driver"]["name"] for r in sarif["runs"]]
 
 
 def test_baseline_refuses_missing_tool(repo, tools):
@@ -308,7 +315,7 @@ def test_baseline_directory_glob_uses_languages_present(repo, tools):
     steps = parse_plan(PLAN.replace("[src/csv.py]", '["tests/**"]'))
     calls = []
     capture_baseline(repo, "t1", steps, CFG, runner=make_runner(calls=calls))
-    assert sorted(calls) == ["pyright", "pytest", "ruff"]  # no TypeScript tools: no .ts files under tests/
+    assert sorted(calls) == ["pyright", "ruff"]  # no TypeScript tools: no .ts files under tests/
 
 
 def test_state_untouched_by_review(ready):

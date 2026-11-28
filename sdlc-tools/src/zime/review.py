@@ -24,6 +24,7 @@ from zime.state_store import TASKS_DIR, load_state, task_dir
 from zime.yaml_io import dump_yaml
 
 BASELINE_FILE = "baseline.sarif"
+BASELINE_CHECK_KINDS = frozenset({CheckKind.STATIC})
 EXPERIENCES_DIR = "docs/experiences/"
 _LEVEL_ORDER = {Level.ERROR: 0, Level.WARNING: 1, Level.NOTE: 2}
 _LEAST_SEVERE = len(_LEVEL_ORDER)
@@ -45,11 +46,13 @@ class ChecksOutcome(NamedTuple):
 def capture_baseline(
     root: Path, task_id: str, steps: list[PlanStep], config: Config, runner: CommandRunner = run_subprocess
 ) -> Path:
-    """Record the findings that exist before implementation starts.
+    """Record the static-check findings that exist before implementation starts.
 
-    Refuses when any check cannot run, so missing tools surface before step one.
+    Tests are not run here, so a project without a test runner can still be
+    approved. Refuses when any static check cannot run, so missing tools
+    surface before step one.
     """
-    outcome = _run_checks(root, roots_for_scopes(root, steps), frozenset(CheckKind), config, runner)
+    outcome = _run_checks(root, roots_for_scopes(root, steps), BASELINE_CHECK_KINDS, config, runner)
     not_run = [f"{name}: {outcome.statuses[name]}" for name in outcome.checks_that_did_not_run()]
     if not_run:
         raise ZimeError(

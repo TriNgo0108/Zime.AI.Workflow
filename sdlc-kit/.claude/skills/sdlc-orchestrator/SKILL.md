@@ -99,8 +99,9 @@ On approval:
 1. Commit the task documents: `git commit -m "<id>: task documents"`.
 2. `zime plan approve <id>`
 
-This records the starting commit, imports the steps and runs every check once
-to record the findings that already exist (the baseline). If a tool is missing
+This records the starting commit, imports the steps and runs every static
+check once (not the tests) to record the findings that already exist (the
+baseline). If a static check's tool is missing
 or not configured, it refuses and names the check. Report that to the human:
 it has to be fixed in the project's setup before implementation can start.
 
