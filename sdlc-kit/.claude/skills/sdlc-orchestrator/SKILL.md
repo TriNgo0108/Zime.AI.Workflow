@@ -48,7 +48,7 @@ it says what is missing. Fix that; do not look for a way around it.
 ### 1. Intake
 
 1. Choose an id: lowercase letters, digits and hyphens (a ticket key, or
-   `adhoc-<short-name>`). Run `zime init <id> --title "<title>"`.
+   `feature-<short-name>`). Run `zime init <id> --title "<title>"`.
 2. Work with the human until the task is clear. Ask until every acceptance
    criterion is something a person or a test can check; "works better" is
    not a criterion. Ask all your questions now: the agents cannot ask later.
